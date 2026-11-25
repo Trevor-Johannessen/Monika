@@ -24,7 +24,6 @@ install: dryrun
 	firewall-cmd --reload
 	mkdir -p /var/lib/monika/memory.d
 	chown $(SERVICE_USER) -R /var/lib/monika/memory.d
-	chown $(SERVICE_USER) -R /usr/local/bin/monika
 	if [ ! -e $(VENV) ]; then python3 -m venv $(VENV); fi
 	$(VENV)/bin/pip install -r requirements.txt
 	mkdir -p /etc/monika
@@ -39,6 +38,9 @@ install: dryrun
 		chmod +x /usr/local/bin/monika/claude; \
 	else echo "WARNING: $(CLI) missing; using the SDK's bundled CLI on NFS"; fi
 	cp -p .env /usr/local/bin/monika/
+	# After the copies: rsync -a and cp -p carry over the source owner (fs1 maps
+	# every NFS user to uid 1024), which locks the service account out.
+	chown $(SERVICE_USER) -R /usr/local/bin/monika
 	systemctl daemon-reload
 	systemctl enable --now $(SERVICES)
 	systemctl status --no-pager $(SERVICES)
