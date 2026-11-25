@@ -3,10 +3,10 @@ Description=Just Monika.
 After=network-online.target
 Wants=network-online.target
 # Home (WorkingDirectory=~) and the shared venv are NFS mounts.
-RequiresMountsFor=/mnt/fs2/home/tjohannessen /mnt/fs1/shared/venvs/monika
+RequiresMountsFor=/mnt/fs2/home/svc-monika /mnt/fs1/shared/venvs/monika
 
 [Service]
-User=tjohannessen
+User=svc-monika
 WorkingDirectory=~
 ExecStart=/usr/local/bin/monika/start
 Restart=on-failure

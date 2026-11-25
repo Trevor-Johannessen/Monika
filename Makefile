@@ -11,6 +11,8 @@ VENV := /mnt/fs1/shared/venvs/monika
 # copy lives on the fs1 NFS mount and costs ~2.5 s to spawn when it is cold.
 # install runs under sudo, where ~ is root's home, so name the owning account.
 OWNER := tjohannessen
+# The account the services run as, which owns the deployed files.
+SERVICE_USER := svc-monika
 CLI := $(shell getent passwd $(OWNER) | cut -d: -f6)/.local/bin/claude
 
 dryrun:
@@ -21,8 +23,8 @@ install: dryrun
 	firewall-cmd --permanent --add-port=$(HTTPS_PORT)/tcp
 	firewall-cmd --reload
 	mkdir -p /var/lib/monika/memory.d
-	chown tjohannessen -R /var/lib/monika/memory.d
-	chown tjohannessen -R /usr/local/bin/monika
+	chown $(SERVICE_USER) -R /var/lib/monika/memory.d
+	chown $(SERVICE_USER) -R /usr/local/bin/monika
 	if [ ! -e $(VENV) ]; then python3 -m venv $(VENV); fi
 	$(VENV)/bin/pip install -r requirements.txt
 	mkdir -p /etc/monika

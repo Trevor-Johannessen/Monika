@@ -6,7 +6,7 @@ ConditionPathExists=/var/lib/portal/tls/portal.crt
 ConditionPathExists=/var/lib/portal/tls/portal.key
 
 [Service]
-User=tjohannessen
+User=svc-monika
 WorkingDirectory=/usr/local/bin/monika
 Environment=MONIKA_PORT=3334
 Environment=MONIKA_USE_TLS=1
