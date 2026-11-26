@@ -13,3 +13,6 @@ class Prompt(BaseModel):
     interrupt: bool = False
     # Uploaded files as {name, media_type, data(base64)}; see attachments.py.
     attachments: list[dict] = []
+    # A conversation of its own ("discord:<thread id>"), kept across visits
+    # with no inactivity timeout. None is the shared room conversation.
+    conversation: str | None = None

@@ -5,6 +5,7 @@
 import asyncio
 import json
 import os
+import re
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +31,18 @@ INACTIVITY_SECONDS = 900
 # Survives a restart so a redeploy mid-conversation doesn't drop the thread.
 # Lives on the NFS home mount next to the conversation log.
 STATE_PATH = Path.home() / ".monika" / "state.json"
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
+
+
+def _transcript_exists(session_id: str) -> bool:
+    """Whether the CLI still has this session to resume.
+
+    It deletes transcripts after cleanupPeriodDays, and resuming a deleted one
+    fails every turn with "No conversation found". The CLI runs in our cwd.
+    """
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    project = re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+    return (config / "projects" / project / f"{session_id}.jsonl").exists()
 
 VOICE_INSTRUCTION = (
     "\n\nIMPORTANT: Respond using complete words only. Do not use any special characters "
@@ -94,6 +107,12 @@ class Controller:
         self._background: set[asyncio.Task] = set()
         self.session_id: str | None = None
         self.last_update = datetime.now()
+        # Which conversation the live session belongs to: None is the shared
+        # room conversation, otherwise a caller's key ("discord:<thread id>").
+        # The others are parked here as {"session_id", "last_update"}, the
+        # room's under "", and resumed when their next turn comes in.
+        self._conversation: str | None = None
+        self._parked: dict[str, dict] = {}
         # Whether the reply to the turn in flight will be spoken. The say tool
         # reads this so text-mode callers never make noise in the room.
         self._spoken = False
@@ -144,8 +163,13 @@ class Controller:
         """
         try:
             state = json.loads(STATE_PATH.read_text())
-            last = datetime.strptime(state["last_update"], "%Y-%m-%dT%H:%M:%S")
-        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError):
+            return
+        convs = state.get("conversations") or {}
+        self._parked = {k: v for k, v in convs.items() if isinstance(v, dict)}
+        try:
+            last = datetime.strptime(state["last_update"], TIME_FORMAT)
+        except (ValueError, KeyError, TypeError):
             return
         if (datetime.now() - last).total_seconds() > INACTIVITY_SECONDS:
             return
@@ -154,15 +178,45 @@ class Controller:
         if self.settings.get("verbose") and self.session_id:
             print(f"Resuming session {self.session_id} from {last}")
 
+    def _live_entry(self) -> dict:
+        return {"session_id": self.session_id,
+                "last_update": self.last_update.strftime(TIME_FORMAT)}
+
     def _save_session(self):
+        convs = {**self._parked, (self._conversation or ""): self._live_entry()}
+        room = convs.pop("", {})
         try:
             STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
             STATE_PATH.write_text(json.dumps({
-                "session_id": self.session_id,
-                "last_update": self.last_update.strftime("%Y-%m-%dT%H:%M:%S"),
+                "session_id": room.get("session_id"),
+                "last_update": room.get("last_update",
+                                        datetime.now().strftime(TIME_FORMAT)),
+                "conversations": convs,
             }))
         except OSError:
             pass
+
+    async def _activate(self, conversation: str | None):
+        """Make `conversation` the live session, parking the current one.
+
+        One CLI serves every conversation, so switching costs a reconnect.
+        Call with the lock held.
+        """
+        if conversation == self._conversation:
+            return
+        await self._disconnect()
+        self._parked[self._conversation or ""] = self._live_entry()
+        entry = self._parked.pop(conversation or "", {})
+        self._conversation = conversation
+        self.session_id = entry.get("session_id")
+        try:
+            self.last_update = datetime.strptime(entry["last_update"], TIME_FORMAT)
+        except (KeyError, ValueError, TypeError):
+            self.last_update = datetime.now()
+        if self.session_id and not _transcript_exists(self.session_id):
+            self.session_id = None
+        # An interruption belongs to the conversation it happened in.
+        self._interruption_note = None
 
     def clear_session(self):
         # Called from the clear_context tool mid-turn, so the client can only
@@ -179,6 +233,7 @@ class Controller:
         Waits for any turn in flight, which shares the one session.
         """
         async with self._lock:
+            await self._activate(None)
             await self._disconnect()
             self.session_id = session_id
             self.history = []
@@ -208,7 +263,9 @@ class Controller:
         return client
 
     def _check_inactivity(self):
-        if (datetime.now() - self.last_update).total_seconds() > INACTIVITY_SECONDS:
+        # Only the room conversation times out; a keyed one (a Discord
+        # thread) is meant to be picked up again days later.
+        if self._conversation is None and (datetime.now() - self.last_update).total_seconds() > INACTIVITY_SECONDS:
             self.clear_session()
 
     def update_webhook(self):
@@ -284,12 +341,14 @@ class Controller:
         # Announce the result aloud only if the conversation is happening aloud.
         spoken = self._spoken
         task = asyncio.create_task(self._run_background(
-            description, prompt, spoken, self._source, self._reply_to))
+            description, prompt, spoken, self._source, self._reply_to,
+            self._conversation))
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
     async def _run_background(self, description: str, prompt: str, spoken: bool,
-                              source: str | None = None, reply_to=None):
+                              source: str | None = None, reply_to=None,
+                              conversation: str | None = None):
         result = ""
         try:
             async for msg in query(prompt=prompt, options=build_background_options(self.settings)):
@@ -311,6 +370,7 @@ class Controller:
                                           result=result or "(no output)"),
             return_type="audio" if spoken and not notify_url else "text",
             attributes=attributes,
+            conversation=conversation,
         )
         try:
             answer = await self.prompt(report)
@@ -392,6 +452,7 @@ class Controller:
                 speech.say(sentence)
 
     async def _run_turn(self, prompt: Prompt, speech) -> str:
+        await self._activate(prompt.conversation)
         self._check_inactivity()
         if self._drop_client:
             await self._disconnect()
