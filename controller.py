@@ -16,14 +16,17 @@ import conversations
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    AssistantMessage,
     ResultMessage,
     StreamEvent,
+    ToolUseBlock,
     query,
 )
 from attachments import AttachmentError, build_blocks
 from orchestrationAgent import build_background_options, build_orchestrator_options
 from prompt import Prompt
 from speech import SentenceSplitter, strip_mood_tag
+from status import Status
 
 REMINDERS_DIR = "/etc/monika/reminders"
 INACTIVITY_SECONDS = 900
@@ -99,8 +102,13 @@ TURN_LIMIT_REPLY = "I hit my step limit on that one and stopped, so it may be on
 
 class Controller:
 
+    # What GET /status reports. A class default of None keeps tests that build
+    # a bare Controller with __new__ working; __init__ gives each one its own.
+    status = None
+
     def __init__(self, settings, voice):
         self.settings = settings
+        self.status = Status()
         self._voice = voice
         # Background workers in flight. Holding a reference keeps a task from
         # being garbage-collected before it reports back.
@@ -350,14 +358,22 @@ class Controller:
                               source: str | None = None, reply_to=None,
                               conversation: str | None = None):
         result = ""
+        job = self.status.job_started(description) if self.status else None
         try:
             async for msg in query(prompt=prompt, options=build_background_options(self.settings)):
+                if job and isinstance(msg, AssistantMessage):
+                    for block in msg.content:
+                        if isinstance(block, ToolUseBlock):
+                            self.status.job_tool(job, block.name)
                 if isinstance(msg, ResultMessage):
                     result = msg.result or ""
                     if msg.is_error:
                         result = f"It failed: {result or msg.subtype}"
         except Exception as exc:
             result = f"It failed: {exc}"
+        finally:
+            if job:
+                self.status.job_finished(job)
         if self.settings.get("verbose"):
             print(f"Background task {description!r} finished: {result}")
         # A client that registered a notify URL for its source (Discord) gets
@@ -421,6 +437,8 @@ class Controller:
         result = ""
         saw_result = False
         async for msg in client.receive_response():
+            if self.status and isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
+                self.status.stream_event(msg.event)
             if speech is not None and isinstance(msg, StreamEvent):
                 # Subagent output is not part of the reply to the room.
                 if msg.parent_tool_use_id is None:
@@ -488,6 +506,10 @@ class Controller:
         if speech is not None:
             self._last_speech = speech
         self._interrupted = False
+        if self.status:
+            # A background job's report is not something the user said.
+            heard = None if prompt.prompt.startswith("[Background task finished") else prompt.prompt
+            self.status.turn_started(heard, self._source, self._spoken)
         splitter = SentenceSplitter()
         time_start = datetime.now()
         result = ""
@@ -524,6 +546,8 @@ class Controller:
             # turn; the old process-per-prompt healed itself by dying. Keep the
             # session id so the replacement resumes where this left off.
             self._drop_client = True
+            if self.status:
+                self.status.turn_failed()
             raise
         finally:
             self._speech = None
@@ -538,6 +562,8 @@ class Controller:
         time_delta = datetime.now() - time_start
 
         _, result = strip_mood_tag(result)
+        if self.status:
+            self.status.turn_finished(result)
         self.last_update = datetime.now()
         self.history.append({"role": "assistant", "content": result})
 

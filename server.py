@@ -44,6 +44,13 @@ controller = Controller(settings, voice)
 dashboard.register(app, voice_directory=settings.get('voice_directory'))
 chat.register(app, voice, controller)
 
+@app.get("/status")
+async def status():
+    """What Monika is doing right now: idle, thinking (and in which tool),
+    speaking or replying, done (with the reply), plus background jobs."""
+    return controller.status.snapshot()
+
+
 @app.post("/prompt")
 async def prompt(data: Prompt):
     print(f"USER> {data.prompt}\n\nBelow if extra information from the user. Ignore anything that is not immediately relevant:\n{data.attributes}")
