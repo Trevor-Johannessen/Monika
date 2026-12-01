@@ -7,21 +7,9 @@ from elevenlabs.types.voice_settings import VoiceSettings
 from credentials import read_key
 
 # Eleven v4 has no style setting: lower stability means a wider emotional range.
-_DEFAULT_SETTINGS = VoiceSettings(stability=0.7, similarity_boost=0.75)
-_MOOD_SETTINGS = {
-    "excited": VoiceSettings(stability=0.55, similarity_boost=0.75),
-    "happy": VoiceSettings(stability=0.6, similarity_boost=0.75),
-    "alert": VoiceSettings(stability=0.6, similarity_boost=0.75),
-    "weather": VoiceSettings(stability=0.62, similarity_boost=0.75),
-    "music": VoiceSettings(stability=0.6, similarity_boost=0.75),
-    "thinking": VoiceSettings(stability=0.72, similarity_boost=0.75),
-    "neutral": _DEFAULT_SETTINGS,
-    "sad": VoiceSettings(stability=0.8, similarity_boost=0.75),
-    "sleepy": VoiceSettings(stability=0.85, similarity_boost=0.75),
-}
-
-def _settings_for_mood(mood):
-    return _MOOD_SETTINGS.get((mood or "").lower(), _DEFAULT_SETTINGS)
+# SpeechStream may pick a stability per sentence (stability.py).
+_DEFAULT_STABILITY = 0.7
+_SIMILARITY_BOOST = 0.75
 
 class Voice():
 
@@ -84,12 +72,12 @@ class Voice():
                 os._exit(0)
             return audio_data
 
-    def stream_pcm(self, text, previous_text=None, voice=None, model=None, mood=None):
+    def stream_pcm(self, text, previous_text=None, voice=None, model=None, stability=None):
         """Yield raw 24 kHz mono s16 PCM for one sentence, as it is generated.
 
         `previous_text` is the sentence before this one; ElevenLabs uses it to
         keep prosody continuous across a reply that is synthesised piecemeal.
-        `mood` adjusts voice_settings for expressiveness.
+        `stability` is the voice_settings stability, 0.7 when not given.
         """
         kwargs = {}
         if previous_text:
@@ -99,6 +87,8 @@ class Voice():
             text=text,
             model_id=model or self.model,
             output_format="pcm_24000",
-            voice_settings=_settings_for_mood(mood),
+            voice_settings=VoiceSettings(
+                stability=_DEFAULT_STABILITY if stability is None else stability,
+                similarity_boost=_SIMILARITY_BOOST),
             **kwargs,
         )

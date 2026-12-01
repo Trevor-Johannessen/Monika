@@ -1,4 +1,4 @@
-"""Sentence splitting and mood-tag handling, the two pure pieces of speech.py."""
+"""Sentence splitting and the SpeechStream pipeline in speech.py."""
 
 import asyncio
 import os
@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from speech import SentenceSplitter, SpeechStream, pcm_seconds, strip_mood_tag
+from speech import SentenceSplitter, SpeechStream, pcm_seconds
 
 
 def feed_all(splitter, deltas):
@@ -64,52 +64,37 @@ class SentenceSplitterTests(unittest.TestCase):
         self.assertEqual(feed_all(s, ["   ", "\n"]), [])
 
 
-class MoodTagTests(unittest.TestCase):
+class NoMoodTagTests(unittest.TestCase):
+    """The leading [mood] tag is gone: brackets are ordinary text."""
 
-    def test_tag_is_stripped_and_recorded(self):
+    def test_a_leading_bracket_is_spoken_as_written(self):
         s = SentenceSplitter()
         self.assertEqual(feed_all(s, ["[weather] It is raining."]),
-                         ["It is raining."])
-        self.assertEqual(s.mood, "weather")
+                         ["[weather] It is raining."])
 
-    def test_tag_arriving_one_character_at_a_time(self):
-        s = SentenceSplitter()
-        out = feed_all(s, list("[happy] All done."))
-        self.assertEqual(out, ["All done."])
-        self.assertEqual(s.mood, "happy")
-
-    def test_nothing_is_emitted_while_the_tag_is_incomplete(self):
+    def test_an_unclosed_bracket_is_not_held_back(self):
         s = SentenceSplitter()
         self.assertEqual(s.feed("[exc"), [])
-        self.assertIsNone(s.mood)
-        self.assertEqual(s.feed("ited] Good news. "), ["Good news."])
-        self.assertEqual(s.mood, "excited")
+        self.assertEqual(s.feed("ited] Good news. "), ["[excited] Good news."])
 
-    def test_a_bracket_that_is_not_a_tag_is_spoken(self):
-        s = SentenceSplitter()
-        self.assertEqual(feed_all(s, ["[not a mood tag] hello."]),
-                         ["[not a mood tag] hello."])
-        self.assertIsNone(s.mood)
+    def test_no_mood_api_remains(self):
+        import speech
+        import status
+        import voice_elevenlabs
+        self.assertFalse(hasattr(speech, "strip_mood_tag"))
+        self.assertFalse(hasattr(SentenceSplitter(), "mood"))
+        self.assertFalse(hasattr(voice_elevenlabs, "_MOOD_SETTINGS"))
+        self.assertFalse(hasattr(status, "strip_mood_tag"))
 
-    def test_an_unclosed_bracket_is_released_rather_than_held(self):
-        s = SentenceSplitter()
-        text = "[" + "x" * 40 + ". "
-        self.assertEqual(feed_all(s, [text]), [text.strip()])
-        self.assertIsNone(s.mood)
+    def test_the_system_prompt_no_longer_asks_for_one(self):
+        import orchestrationAgent
+        self.assertNotIn("mood tag", orchestrationAgent.BASE_INSTRUCTIONS)
 
-    def test_no_tag_leaves_mood_unset(self):
-        s = SentenceSplitter()
-        self.assertEqual(feed_all(s, ["Just an answer."]), ["Just an answer."])
-        self.assertIsNone(s.mood)
-
-    def test_strip_mood_tag_on_a_finished_reply(self):
-        self.assertEqual(strip_mood_tag("[sad] Bad news."), ("sad", "Bad news."))
-        self.assertEqual(strip_mood_tag("No tag here."), (None, "No tag here."))
-        self.assertEqual(strip_mood_tag(""), (None, ""))
-
-    def test_strip_mood_tag_leaves_a_non_tag_bracket_alone(self):
-        self.assertEqual(strip_mood_tag("[see note 1] hello"),
-                         (None, "[see note 1] hello"))
+    def test_status_shows_the_reply_verbatim(self):
+        import status
+        st = status.Status()
+        st.turn_finished("[see note 1] hello")
+        self.assertEqual(st.snapshot()["reply"], "[see note 1] hello")
 
 
 class PcmSecondsTests(unittest.TestCase):
@@ -122,7 +107,7 @@ class PcmSecondsTests(unittest.TestCase):
 class FakeVoice:
     """One second of silence per sentence, delivered instantly."""
 
-    def stream_pcm(self, text, previous_text=None, mood=None):
+    def stream_pcm(self, text, previous_text=None, stability=None):
         yield b"\x00\x00" * 24000
 
 

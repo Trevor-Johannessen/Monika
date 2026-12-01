@@ -91,6 +91,7 @@ async def stream_prompt(data: Prompt):
         voice,
         directory=settings.get("voice_directory"),
         verbose=settings.get("verbose", False),
+        settings=settings,
     )
 
     async def run_turn():

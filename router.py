@@ -94,13 +94,22 @@ def _post(key, body, timeout):
     return r.json()
 
 
-def _ask(text, kind, context, attachments, threshold, timeout) -> Decision:
+def read_key():
+    """The Decisions API key, or None when it is missing or not one ASCII token."""
     key = credentials.read_key(KEY_FILE)
     # Junk in the file would end up in a header and possibly an error message.
     if not key or not key.isascii() or len(key.split()) != 1:
+        return None
+    return key
+
+
+def _answer(body, valid, timeout) -> Decision:
+    """Post one single-question body; the answer if it is one of `valid`."""
+    key = read_key()
+    if key is None:
         return Decision(None, "no_key")
     try:
-        data = _post(key, _body(text, kind, context, attachments), timeout)
+        data = _post(key, body, timeout)
     except requests.Timeout:
         return Decision(None, "timeout")
     except Exception:
@@ -108,23 +117,18 @@ def _ask(text, kind, context, attachments, threshold, timeout) -> Decision:
     answer = ((data or {}).get("answers") or [{}])[0]
     if answer.get("type") == "refusal":
         return Decision(None, "refusal")
-    tier, confidence = answer.get("choice"), answer.get("confidence")
-    if tier not in TIERS or not isinstance(confidence, (int, float)):
+    choice, confidence = answer.get("choice"), answer.get("confidence")
+    if choice not in valid or not isinstance(confidence, (int, float)):
         return Decision(None, "bad_answer")
-    if confidence < threshold:
-        return Decision("standard", "low_confidence", confidence)
-    return Decision(tier, "ok", confidence)
+    return Decision(choice, "ok", confidence)
 
 
-async def decide(settings, text, kind, context="", attachments=()) -> Decision:
-    """Ask for a tier. Never raises; a slow answer counts as a timeout."""
-    timeout = settings.get("router_timeout_ms", 800) / 1000
-    threshold = settings.get("router_threshold", 0.6)
+async def ask(body, valid, timeout) -> Decision:
+    """Ask one choice question. Never raises; a slow answer counts as a timeout."""
     start = time.monotonic()
     try:
         # requests' timeout is per socket operation, so cap the whole call too.
-        decision = await asyncio.wait_for(asyncio.to_thread(
-            _ask, text or "", kind, context, list(attachments), threshold, timeout), timeout)
+        decision = await asyncio.wait_for(asyncio.to_thread(_answer, body, valid, timeout), timeout)
     except asyncio.TimeoutError:
         decision = Decision(None, "timeout")
     except Exception:
@@ -133,14 +137,27 @@ async def decide(settings, text, kind, context="", attachments=()) -> Decision:
     return decision
 
 
-def record(settings, kind, decision: Decision, model, actual):
-    """Append one decision to the log. model: the router's pick; actual: what ran."""
+async def decide(settings, text, kind, context="", attachments=()) -> Decision:
+    """Ask for a tier. Never raises; a slow answer counts as a timeout."""
+    timeout = settings.get("router_timeout_ms", 800) / 1000
+    threshold = settings.get("router_threshold", 0.6)
+    decision = await ask(_body(text or "", kind, context, list(attachments)), TIERS, timeout)
+    if decision.tier is not None and decision.confidence < threshold:
+        decision.tier, decision.outcome = "standard", "low_confidence"
+    return decision
+
+
+def record(settings, kind, decision: Decision, model, actual, run_mode=None):
+    """Append one decision to the log. model: the router's pick; actual: what ran.
+
+    run_mode: the mode to log, for a caller with a setting other than router_mode.
+    """
     try:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         with LOG_PATH.open("a") as f:
             f.write(json.dumps({
                 "ts": datetime.now().isoformat(timespec="seconds"),
-                "kind": kind, "mode": mode(settings), "tier": decision.tier,
+                "kind": kind, "mode": run_mode or mode(settings), "tier": decision.tier,
                 "outcome": decision.outcome, "confidence": decision.confidence,
                 "latency_ms": decision.latency_ms, "model": model, "actual": actual,
             }) + "\n")

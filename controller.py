@@ -27,7 +27,7 @@ from claude_agent_sdk import (
 from attachments import AttachmentError, build_blocks
 from orchestrationAgent import build_background_options, build_orchestrator_options
 from prompt import Prompt
-from speech import SentenceSplitter, strip_mood_tag
+from speech import SentenceSplitter
 from status import Status
 
 REMINDERS_DIR = "/etc/monika/reminders"
@@ -510,11 +510,9 @@ class Controller:
             delta = event.get("delta") or {}
             if delta.get("type") == "text_delta":
                 for sentence in splitter.feed(delta.get("text", "")):
-                    speech.mood = speech.mood or splitter.mood
                     speech.say(sentence)
         elif kind == "content_block_stop":
             for sentence in splitter.flush():
-                speech.mood = speech.mood or splitter.mood
                 speech.say(sentence)
 
     async def _run_turn(self, prompt: Prompt, speech) -> str:
@@ -616,7 +614,6 @@ class Controller:
                 await self._disconnect()
         time_delta = datetime.now() - time_start
 
-        _, result = strip_mood_tag(result)
         routing = router.mode(self.settings)
         if routing != "off":
             self._route_context[self._conversation or ""] = (

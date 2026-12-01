@@ -8,7 +8,6 @@ import os
 import re
 import time
 
-from speech import strip_mood_tag
 
 # How much of a background job /status shows.
 PROMPT_MAX = 1000
@@ -141,12 +140,11 @@ class Status:
 
     def snapshot(self):
         now = time.time()
-        _, reply = strip_mood_tag(self.reply)
         return {
             "state": self.state,
             "heard": self.heard,
             "source": self.source,
-            "reply": reply,
+            "reply": self.reply,
             "tool": self.tool,
             "elapsed_s": round((self.finished_at or now) - self.started_at, 1)
                          if self.started_at else None,

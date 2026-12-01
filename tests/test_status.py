@@ -42,7 +42,7 @@ class StatusTest(unittest.IsolatedAsyncioTestCase):
         seen = []
         msgs = [event(tool_start("Bash")),
                 event(tool_start("Read"), parent="sub"),   # a subagent's tool: ignored
-                event(text("[happy]It's ")), event(text("sunny.")),
+                event(text("It's ")), event(text("sunny.")),
                 ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1,
                               is_error=False, num_turns=1, session_id="s", result="It's sunny.")]
         await c._consume(FakeClient(msgs, c.status, seen), None, None)
