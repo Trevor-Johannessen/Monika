@@ -23,6 +23,6 @@
   },
   "router_threshold": 0.6,
   "router_timeout_ms": 800,
-  "voice_stability_mode": "off",
+  "voice_stability_mode": "on",
   "voice_stability_timeout_ms": 800
 }
