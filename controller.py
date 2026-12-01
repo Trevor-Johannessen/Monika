@@ -19,6 +19,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ResultMessage,
     StreamEvent,
+    TextBlock,
     ToolUseBlock,
     query,
 )
@@ -339,7 +340,7 @@ class Controller:
         async with self._lock:
             return await self._run_turn(prompt, speech)
 
-    def start_background(self, description: str, prompt: str):
+    def start_background(self, description: str, prompt: str, coding: bool = False):
         """Run a job on a session of its own; the conversation carries on.
 
         These cannot be the CLI's own background subagents: while one of those
@@ -350,21 +351,23 @@ class Controller:
         spoken = self._spoken
         task = asyncio.create_task(self._run_background(
             description, prompt, spoken, self._source, self._reply_to,
-            self._conversation))
+            self._conversation, coding))
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
     async def _run_background(self, description: str, prompt: str, spoken: bool,
                               source: str | None = None, reply_to=None,
-                              conversation: str | None = None):
+                              conversation: str | None = None, coding: bool = False):
         result = ""
-        job = self.status.job_started(description) if self.status else None
+        job = self.status.job_started(description, prompt) if self.status else None
         try:
-            async for msg in query(prompt=prompt, options=build_background_options(self.settings)):
+            async for msg in query(prompt=prompt, options=build_background_options(self.settings, coding)):
                 if job and isinstance(msg, AssistantMessage):
                     for block in msg.content:
                         if isinstance(block, ToolUseBlock):
-                            self.status.job_tool(job, block.name)
+                            self.status.job_tool(job, block.name, block.input)
+                        elif isinstance(block, TextBlock) and msg.parent_tool_use_id is None:
+                            self.status.job_text(job, block.text)
                 if isinstance(msg, ResultMessage):
                     result = msg.result or ""
                     if msg.is_error:

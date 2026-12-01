@@ -6,17 +6,18 @@ from elevenlabs.types.voice_settings import VoiceSettings
 
 from credentials import read_key
 
-_DEFAULT_SETTINGS = VoiceSettings(stability=0.5, style=0.3, similarity_boost=0.75)
+# Eleven v4 has no style setting: lower stability means a wider emotional range.
+_DEFAULT_SETTINGS = VoiceSettings(stability=0.5, similarity_boost=0.75)
 _MOOD_SETTINGS = {
-    "excited": VoiceSettings(stability=0.3, style=0.7, similarity_boost=0.75),
-    "happy": VoiceSettings(stability=0.35, style=0.6, similarity_boost=0.75),
-    "alert": VoiceSettings(stability=0.35, style=0.55, similarity_boost=0.75),
-    "weather": VoiceSettings(stability=0.4, style=0.5, similarity_boost=0.75),
-    "music": VoiceSettings(stability=0.35, style=0.6, similarity_boost=0.75),
-    "thinking": VoiceSettings(stability=0.55, style=0.25, similarity_boost=0.75),
+    "excited": VoiceSettings(stability=0.3, similarity_boost=0.75),
+    "happy": VoiceSettings(stability=0.35, similarity_boost=0.75),
+    "alert": VoiceSettings(stability=0.35, similarity_boost=0.75),
+    "weather": VoiceSettings(stability=0.4, similarity_boost=0.75),
+    "music": VoiceSettings(stability=0.35, similarity_boost=0.75),
+    "thinking": VoiceSettings(stability=0.55, similarity_boost=0.75),
     "neutral": _DEFAULT_SETTINGS,
-    "sad": VoiceSettings(stability=0.65, style=0.15, similarity_boost=0.75),
-    "sleepy": VoiceSettings(stability=0.7, style=0.1, similarity_boost=0.75),
+    "sad": VoiceSettings(stability=0.65, similarity_boost=0.75),
+    "sleepy": VoiceSettings(stability=0.7, similarity_boost=0.75),
 }
 
 def _settings_for_mood(mood):
@@ -26,7 +27,7 @@ class Voice():
 
     def __init__(
         self,
-        model="eleven_flash_v2_5",
+        model="eleven_v4",
         directory=None,
         voice="Rachel",
         speed=None,

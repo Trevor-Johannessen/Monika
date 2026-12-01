@@ -73,16 +73,21 @@ MAX_TURNS = 25
 BACKGROUND_MAX_TURNS = 50
 
 
-def build_background_options(settings):
-    """Options for a background worker: Monika's tools, a session of its own."""
+def build_background_options(settings, coding=False):
+    """Options for a background worker: Monika's tools, a session of its own.
+
+    coding: run a programming job on the coding model instead of the default one.
+    """
     return ClaudeAgentOptions(
         system_prompt=BACKGROUND_INSTRUCTIONS,
         max_turns=BACKGROUND_MAX_TURNS,
         allowed_tools=["Bash", "WebSearch"],
         permission_mode="bypassPermissions",
         skills="all",
-        model=settings.get("default_model", "claude-haiku-5-5"),
-        thinking={"type": "disabled"},
+        model=(settings.get("coding_model", "claude-opus-5-5") if coding
+               else settings.get("default_model", "claude-haiku-5-5")),
+        # Opus 5.5 rejects disabled thinking.
+        thinking={"type": "adaptive" if coding else "disabled"},
         **({"cli_path": DEPLOYED_CLI} if os.path.isfile(DEPLOYED_CLI) else {}),
     )
 
@@ -98,7 +103,7 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, on_escalate
         controller to redo this turn on a stronger model.
     get_speech: callable returning the turn's SpeechStream, or None when this
         turn is not being spoken as it is written.
-    on_background: callable(description, prompt) that starts a background
+    on_background: callable(description, prompt, coding) that starts a background
         worker and reports its result back into the conversation later.
     get_origin: callable returning (source, reply_to) for the current turn, as
         the client sent them in its attributes.
@@ -148,9 +153,17 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, on_escalate
         on_escalate()
         return {"content": [{"type": "text", "text": "Escalating to a stronger model now. Stop here -- do not continue answering."}]}
 
-    @tool("start_background_task", "Start a job that runs in the background while you keep talking to the user. The worker has your Bash, WebSearch and skills but sees none of this conversation, so the prompt must be complete on its own. Its result comes back to you as a later message. After calling this, tell the user you are on it and end your turn.", {"description": str, "prompt": str})
+    @tool("start_background_task", "Start a job that runs in the background while you keep talking to the user. The worker has your Bash, WebSearch and skills but sees none of this conversation, so the prompt must be complete on its own. Its result comes back to you as a later message. Set coding to true for programming work (writing, changing, debugging or reviewing code), which runs it on a stronger coding model; leave it false for everything else. After calling this, tell the user you are on it and end your turn.", {
+        "type": "object",
+        "properties": {
+            "description": {"type": "string"},
+            "prompt": {"type": "string"},
+            "coding": {"type": "boolean", "description": "True only for programming work: writing, changing, debugging or reviewing code."},
+        },
+        "required": ["description", "prompt"],
+    })
     async def start_background_task(args):
-        on_background(args["description"], args["prompt"])
+        on_background(args["description"], args["prompt"], args.get("coding", False))
         return {"content": [{"type": "text", "text": "Started. You will be told when it finishes -- end your turn now."}]}
 
     @tool("request_sudo_approval", "Request approval to run a sudo command. Provide the command (without sudo), what you were doing, why you need it, and potential risks. Optionally give host (a lab machine name such as minecraft2) to run it on that machine; it defaults to the local machine, the one Monika runs on. The request will be added to a pending approval queue that the user reviews; you are told the outcome in a later message. Do not proceed without approval.", {
