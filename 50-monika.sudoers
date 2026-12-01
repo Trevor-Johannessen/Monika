@@ -1,0 +1,10 @@
+# Lets tjohannessen and svc-monika deploy Monika's code (`make install`)
+# without a password. The "" forbids arguments. The script deploys only code
+# that runs as svc-monika, so granting it to svc-monika adds nothing it could
+# not already do; unit files and this rule change only via `make installer`.
+#
+# Installed to /etc/sudoers.d/50-monika, mode 0440, by `make installer`.
+# A file in sudoers.d is parsed after the main file's (ALL) ALL, so this rule
+# isn't shadowed by it (last match wins).
+tjohannessen ALL=(root) NOPASSWD: /usr/local/sbin/monika-deploy ""
+svc-monika   ALL=(root) NOPASSWD: /usr/local/sbin/monika-deploy ""

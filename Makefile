@@ -7,47 +7,55 @@ DEBUG_PORT := 3337
 # Shared venv on fs1 (NFS), reused by every machine instead of a per-host install.
 VENV := /mnt/fs1/shared/venvs/monika
 
-# The claude CLI is copied next to the service on local disk: the SDK's bundled
-# copy lives on the fs1 NFS mount and costs ~2.5 s to spawn when it is cold.
-# install runs under sudo, where ~ is root's home, so name the owning account.
-OWNER := tjohannessen
 # The account the services run as, which owns the deployed files.
 SERVICE_USER := svc-monika
-CLI := $(shell getent passwd $(OWNER) | cut -d: -f6)/.local/bin/claude
+DEPLOY := /usr/local/sbin/monika-deploy
+SUDOERS := /etc/sudoers.d/50-monika
 
+# monika-deploy carries the same exclude list.
 dryrun:
-	rsync -avn ${EXCLUDE_FLAGS} ./ \ /usr/local/bin/monika/
+	rsync -avn ${EXCLUDE_FLAGS} --exclude=monika-deploy --exclude='*.sudoers' ./ \ /usr/local/bin/monika/
 
-install: dryrun
+# Deploy the code on deploy1. Runs as tjohannessen or svc-monika: both may run
+# the installer through sudo without a password (see 50-monika.sudoers).
+install:
+	@test -x $(DEPLOY) || { echo "No $(DEPLOY) yet: run 'make installer' as root first." >&2; exit 1; }
+	sudo -n $(DEPLOY)
+
+# Install or update the installer itself and everything root-level: the deploy
+# script, its sudoers rule, the unit files, the firewall ports and the state
+# directories. Run as root on deploy1 (through the approval flow). Then deploys
+# the code once.
+installer:
+	@test "$$(id -u)" -eq 0 || { echo "make installer must run as root." >&2; exit 1; }
+	visudo -cf 50-monika.sudoers
+	install -o root -g root -m 0755 monika-deploy $(DEPLOY)
+	install -o root -g root -m 0440 50-monika.sudoers $(SUDOERS)
+	# install -m, not cp: the NFS home forces 0711, and systemd grumbles about
+	# executable unit files.
+	install -o root -g root -m 0644 $(SERVICES:%=%.service) /etc/systemd/system/
 	firewall-cmd --permanent --add-port=3333/tcp
 	firewall-cmd --permanent --add-port=$(HTTPS_PORT)/tcp
 	firewall-cmd --reload
 	mkdir -p /var/lib/monika/memory.d
 	chown $(SERVICE_USER) -R /var/lib/monika/memory.d
-	if [ ! -e $(VENV) ]; then python3 -m venv $(VENV); fi
-	$(VENV)/bin/pip install -r requirements.txt
 	mkdir -p /etc/monika
 	#mkdir -p /etc/monika/files/html
 	#mkdir -p /etc/monika/files/notes
 	chmod -R o+rw /etc/monika
 	if [ ! -e /etc/monika/tags.json ]; then echo "[]" > /etc/monika/tags.json; fi
-	cp $(SERVICES:%=%.service) /etc/systemd/system/
-	-systemctl stop $(SERVICES)
-	rsync -av ${EXCLUDE_FLAGS} ./ /usr/local/bin/monika/
-	@if [ -e $(CLI) ]; then cp -L $(CLI) /usr/local/bin/monika/claude && \
-		chmod +x /usr/local/bin/monika/claude; \
-	else echo "WARNING: $(CLI) missing; using the SDK's bundled CLI on NFS"; fi
-	cp -p .env /usr/local/bin/monika/
-	# After the copies: rsync -a and cp -p carry over the source owner (fs1 maps
-	# every NFS user to uid 1024), which locks the service account out.
+	# monika-deploy writes here as the service user, so it must own all of it.
+	mkdir -p /usr/local/bin/monika
 	chown $(SERVICE_USER) -R /usr/local/bin/monika
 	systemctl daemon-reload
-	systemctl enable --now $(SERVICES)
+	systemctl enable $(SERVICES)
+	$(DEPLOY)
 	systemctl status --no-pager $(SERVICES)
 
 uninstall:
+	@test "$$(id -u)" -eq 0 || { echo "make uninstall must run as root." >&2; exit 1; }
 	-systemctl disable --now $(SERVICES)
-	rm -f $(SERVICES:%=/etc/systemd/system/%.service)
+	rm -f $(SERVICES:%=/etc/systemd/system/%.service) $(DEPLOY) $(SUDOERS)
 	systemctl daemon-reload
 	rm -rf /usr/local/bin/monika
 	rm -rf /etc/monika

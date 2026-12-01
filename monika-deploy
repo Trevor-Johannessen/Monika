@@ -1,0 +1,126 @@
+#!/bin/sh
+# Deploy Monika's code on deploy1. Installed root-owned at
+# /usr/local/sbin/monika-deploy by `make installer`; tjohannessen and
+# svc-monika may run it with sudo and no password (/etc/sudoers.d/50-monika),
+# and do so through `make install`.
+#
+# It deploys only what runs as svc-monika: the code, settings.json, .env, the
+# claude CLI and the venv's packages. Unit files, the sudoers rule, the
+# firewall, /etc/monika and this script are root-level and change only through
+# `make installer`, which goes through the approval flow. It takes no arguments
+# and the source path is fixed, so the sudo rule grants nothing beyond "deploy
+# this repo". Root only checks status and stops and starts the units; every
+# file is written as svc-monika.
+#
+# Restarting kills the turn in progress and any background tasks, so it first
+# waits for both services to be idle, and gives up after WAIT seconds without
+# restarting. To force a deploy past a stuck task, stop the services first.
+set -eu
+
+SRC=/mnt/fs1/workspace/repos/home/monika
+DEST=/usr/local/bin/monika
+VENV=/mnt/fs1/shared/venvs/monika
+CLI=/mnt/fs2/home/tjohannessen/.local/bin/claude
+RUNAS=svc-monika
+UNITS="monika monika-https"
+URLS="http://127.0.0.1:3333 https://127.0.0.1:3334"
+WAIT=600
+QUIET=30  # seconds; a reply that just finished may still be playing
+
+[ "$#" -eq 0 ] || { echo "usage: monika-deploy (takes no arguments)" >&2; exit 2; }
+[ "$(id -u)" -eq 0 ] || { echo "run as root: sudo monika-deploy" >&2; exit 1; }
+cd /
+
+# Called by svc-monika, this is usually Monika deploying herself from a
+# background task: that task keeps her busy, so the wait below would never end,
+# and stopping her units would kill this script along with them. So it hands
+# itself off to a transient unit outside her cgroup and returns at once; the
+# task ends, she goes idle, and the deploy goes ahead. The fixed unit name
+# refuses a second deploy while one is running. Under systemd-run SUDO_USER is
+# unset, so the handed-off copy runs the deploy itself.
+if [ "${SUDO_USER:-}" = svc-monika ]; then
+    systemd-run --quiet --unit=monika-deploy --collect /usr/local/sbin/monika-deploy
+    echo "deploy handed off to monika-deploy.service; it runs once Monika is idle."
+    echo "Monika restarts at the end, so the result is not reported back here."
+    echo "Log: journalctl -u monika-deploy (as tjohannessen or root)"
+    exit 0
+fi
+
+# setsid: no controlling terminal, so nothing run as the service user can push
+# input into the shell that started this.
+as_service() { runuser -u "$RUNAS" -- setsid --wait "$@"; }
+
+# As the service user: the source is on NFS, and it is the one that must read it.
+as_service test -r "$SRC/server.py" || { echo "no source at $SRC" >&2; exit 1; }
+
+# True if the service at $1 is in a turn, has background jobs, or timed out.
+# A service that is not listening has nothing to lose.
+busy() {
+    rc=0
+    status=$(curl -ksf -m 5 "$1/status") || rc=$?
+    [ "$rc" -ne 28 ] || return 0
+    [ "$rc" -eq 0 ] || return 1
+    printf '%s' "$status" | jq -e --argjson quiet "$QUIET" '
+        (.jobs | length > 0)
+        or (.state != "idle" and .state != "done")
+        or (.state == "done" and .finished_ago_s < $quiet)' >/dev/null
+}
+
+# pip never runs as root.
+as_service sh -c "
+    [ -e '$VENV' ] || python3 -m venv '$VENV'
+    '$VENV/bin/pip' install -q -r '$SRC/requirements.txt'
+"
+
+waited=0
+while :; do
+    waiting=
+    for url in $URLS; do
+        if busy "$url"; then waiting="$waiting $url"; fi
+    done
+    [ -n "$waiting" ] || break
+    if [ "$waited" -ge "$WAIT" ]; then
+        echo "still busy after ${WAIT}s:$waiting; code not deployed, nothing restarted." >&2
+        echo "To deploy anyway: sudo systemctl stop $UNITS, then deploy again." >&2
+        exit 1
+    fi
+    [ "$waited" -ne 0 ] || echo "waiting for Monika to finish:$waiting"
+    sleep 5
+    waited=$((waited + 5))
+done
+
+# From here on, bring the services back even if a copy fails.
+trap 'systemctl start $UNITS' EXIT
+trap 'exit 1' HUP INT TERM
+systemctl stop $UNITS || true
+
+# The exclude list matches `make dryrun`. --no-links: no symlinks from the repo.
+as_service rsync -rtpv --no-links \
+    --exclude='.*' --exclude='_*' --exclude='venv/' --exclude='*.service' \
+    --exclude=Makefile --exclude=voice-history --exclude=debug.py \
+    --exclude=claude --exclude=./ \
+    --exclude=monika-deploy --exclude='*.sudoers' \
+    "$SRC/" "$DEST/"
+# The claude CLI is copied next to the service on local disk: the SDK's bundled
+# copy lives on the fs1 NFS mount and costs ~2.5 s to spawn when it is cold.
+if as_service test -r "$CLI"; then
+    as_service cp -L "$CLI" "$DEST/claude"
+    as_service chmod +x "$DEST/claude"
+else
+    echo "WARNING: $CLI missing or unreadable; the deployed CLI was not updated" >&2
+fi
+as_service cp -p "$SRC/.env" "$DEST/"
+
+trap - EXIT HUP INT TERM
+systemctl start $UNITS
+
+for i in $(seq 30); do
+    if curl -fs -m 5 -o /dev/null http://127.0.0.1:3333/status; then
+        echo "monika deployed and answering on :3333"
+        exit 0
+    fi
+    sleep 2
+done
+echo "monika restarted but is not answering on :3333" >&2
+systemctl --no-pager status $UNITS >&2 || true
+exit 1
