@@ -42,7 +42,7 @@ if [ "${SUDO_USER:-}" = svc-monika ]; then
     systemd-run --quiet --unit=monika-deploy --collect /usr/local/sbin/monika-deploy
     echo "deploy handed off to monika-deploy.service; it runs once Monika is idle."
     echo "Monika restarts at the end, so the result is not reported back here."
-    echo "Log: journalctl -u monika-deploy (as tjohannessen or root)"
+    echo "Log: sudo journalctl -u monika-deploy (root only; tjohannessen cannot read the journal)"
     exit 0
 fi
 

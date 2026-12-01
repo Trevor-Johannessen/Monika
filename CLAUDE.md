@@ -22,7 +22,7 @@ make install
 make installer
 ```
 
-`make install` runs `sudo -n /usr/local/sbin/monika-deploy`, which waits up to 10 minutes for running turns and background tasks to finish before restarting. Run as svc-monika (Monika deploying herself), it hands itself off to a transient `monika-deploy.service` and returns at once, so the calling task can finish; the result is only in `journalctl -u monika-deploy`. Changes to `monika-deploy`, `50-monika.sudoers` or the unit files only take effect through `make installer`.
+`make install` runs `sudo -n /usr/local/sbin/monika-deploy`, which waits up to 10 minutes for running turns and background tasks to finish before restarting. Run as svc-monika (Monika deploying herself), it hands itself off to a transient `monika-deploy.service` and returns at once, so the calling task can finish; the result is only in `sudo journalctl -u monika-deploy` (root only on deploy1). Tested end to end 2026-12-01. Changes to `monika-deploy`, `50-monika.sudoers` or the unit files only take effect through `make installer`.
 
 The app is a uvicorn/FastAPI server (`server.py`). The production entrypoint is the `monika` shell script, managed by `monika.service` (systemd).
 
