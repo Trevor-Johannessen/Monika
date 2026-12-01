@@ -7,6 +7,8 @@ from datetime import datetime
 
 import requests
 
+import router
+
 sys.path.insert(0, "/usr/local/lib/homelab")
 from sudolib import request_approval
 
@@ -73,21 +75,25 @@ MAX_TURNS = 25
 BACKGROUND_MAX_TURNS = 50
 
 
-def build_background_options(settings, coding=False):
+def build_background_options(settings, coding=False, model=None):
     """Options for a background worker: Monika's tools, a session of its own.
 
     coding: run a programming job on the coding model instead of the default one.
+    model: the model the router picked, which overrides the coding flag.
     """
+    model = model or (settings.get("coding_model", "claude-opus-5-5") if coding
+                      else settings.get("default_model", "claude-haiku-5-5"))
     return ClaudeAgentOptions(
         system_prompt=BACKGROUND_INSTRUCTIONS,
         max_turns=BACKGROUND_MAX_TURNS,
         allowed_tools=["Bash", "WebSearch"],
         permission_mode="bypassPermissions",
         skills="all",
-        model=(settings.get("coding_model", "claude-opus-5-5") if coding
-               else settings.get("default_model", "claude-haiku-5-5")),
+        hooks={"PreToolUse": [HookMatcher(matcher="Task|Agent",
+                                          hooks=[router.subagent_hook(settings)])]},
+        model=model,
         # Opus 5.5 rejects disabled thinking.
-        thinking={"type": "adaptive" if coding else "disabled"},
+        thinking={"type": "adaptive" if "opus" in model else "disabled"},
         **({"cli_path": DEPLOYED_CLI} if os.path.isfile(DEPLOYED_CLI) else {}),
     )
 
@@ -221,7 +227,11 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, on_escalate
         ],
         max_turns=MAX_TURNS,
         permission_mode="bypassPermissions",
-        hooks={"PreToolUse": [HookMatcher(matcher="Bash", hooks=[block_self_prompt])]},
+        hooks={"PreToolUse": [
+            HookMatcher(matcher="Bash", hooks=[block_self_prompt]),
+            # Picks haiku/sonnet/opus for a sub-agent when router_mode is on.
+            HookMatcher(matcher="Task|Agent", hooks=[router.subagent_hook(settings)]),
+        ]},
         # Skills live in ~/.claude/skills; "all" is what enables the Skill tool
         # and points the CLI at them. The led-strip skill is how the lights are driven.
         skills="all",

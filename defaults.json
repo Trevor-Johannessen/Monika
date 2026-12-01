@@ -13,5 +13,14 @@
   "minecraft_rcon_host": "localhost",
   "minecraft_rcon_port": 25575,
   "minecraft_rcon_password": "",
-  "notify_urls": {}
+  "notify_urls": {},
+  "router_mode": "off",
+  "router_turns": false,
+  "router_models": {
+    "light": "claude-haiku-5-5",
+    "standard": "claude-sonnet-5-5",
+    "heavy": "claude-opus-5-5"
+  },
+  "router_threshold": 0.6,
+  "router_timeout_ms": 800
 }

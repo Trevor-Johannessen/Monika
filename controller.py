@@ -13,6 +13,7 @@ from pathlib import Path
 import requests
 
 import conversations
+import router
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
@@ -106,6 +107,8 @@ class Controller:
     # What GET /status reports. A class default of None keeps tests that build
     # a bare Controller with __new__ working; __init__ gives each one its own.
     status = None
+    # The model the live client is on, None when there is no client.
+    _client_model = None
 
     def __init__(self, settings, voice):
         self.settings = settings
@@ -157,6 +160,11 @@ class Controller:
         self._drop_client = False
         self._cleared = False
         self._lock = asyncio.Lock()
+        # Routing: sessions that have moved up off the light model stay up
+        # (switching models re-reads the whole history uncached), and the last
+        # exchange per conversation, so "yes, do that" can be routed.
+        self._routed_up: set[str] = set()
+        self._route_context: dict[str, str] = {}
         self._restore_session()
 
     def _request_escalation(self):
@@ -252,6 +260,7 @@ class Controller:
     async def _disconnect(self):
         client, self._client = self._client, None
         self._drop_client = False
+        self._client_model = None
         if client is None:
             return
         try:
@@ -269,7 +278,42 @@ class Controller:
         client = ClaudeSDKClient(options=opts)
         await client.connect()
         self._client = client
+        self._client_model = opts.model
         return client
+
+    async def _route_turn(self, client, prompt: Prompt):
+        """Put the live client on the model the router picks for this turn.
+
+        Light or standard only: the live client has thinking disabled, which
+        Opus rejects, so heavy work runs on standard (and is handed to a
+        background job from there). Shadow mode only logs.
+        """
+        current = router.mode(self.settings)
+        if current == "off" or not self.settings.get("router_turns"):
+            return
+        if current == "on" and self.session_id in self._routed_up:
+            # Already up on a non-light model, which it keeps until the
+            # session resets, so there is nothing left to ask.
+            return
+        key = self._conversation or ""
+        decision = await router.decide(
+            self.settings, prompt.prompt, "turn", context=self._route_context.get(key, ""),
+            attachments=[str(a.get("media_type") or "file") for a in prompt.attachments or []])
+        tiers = router.models(self.settings)
+        if decision.tier is None:
+            choice = self.default_model
+        elif decision.tier == "light" and self.session_id not in self._routed_up:
+            choice = tiers["light"]
+        else:
+            choice = tiers["standard"]
+        if current == "on" and choice != self._client_model:
+            try:
+                await client.set_model(choice)
+                self._client_model = choice
+            except Exception as exc:
+                # Stay on the current model rather than lose the turn.
+                print(f"Could not switch to {choice}: {exc!r}")
+        router.record(self.settings, "turn", decision, choice, self._client_model)
 
     def _check_inactivity(self):
         # Only the room conversation times out; a keyed one (a Discord
@@ -361,7 +405,8 @@ class Controller:
         result = ""
         job = self.status.job_started(description, prompt) if self.status else None
         try:
-            async for msg in query(prompt=prompt, options=build_background_options(self.settings, coding)):
+            model = await router.background_model(self.settings, prompt, coding)
+            async for msg in query(prompt=prompt, options=build_background_options(self.settings, coding, model)):
                 if job and isinstance(msg, AssistantMessage):
                     for block in msg.content:
                         if isinstance(block, ToolUseBlock):
@@ -519,6 +564,7 @@ class Controller:
         self._escalate = False
         try:
             client = await self._ensure_client()
+            await self._route_turn(client, prompt)
             if blocks:
                 await client.query(_one_message(send_text, blocks))
             else:
@@ -529,7 +575,10 @@ class Controller:
                 self._escalate = False
                 # Same session, stronger model, no second process: swap the
                 # model on the live client and swap it back afterwards.
-                await client.set_model(self.escalation_model)
+                before = self._client_model or self.default_model
+                if before != self.escalation_model:
+                    await client.set_model(self.escalation_model)
+                    self._client_model = self.escalation_model
                 try:
                     await client.query(ESCALATION_PROMPT)
                     escalated, saw_result = await self._consume(
@@ -539,7 +588,10 @@ class Controller:
                         result = escalated
                 finally:
                     try:
-                        await client.set_model(self.default_model)
+                        # With routing on, an escalated session stays up.
+                        if self._client_model != before and router.mode(self.settings) != "on":
+                            await client.set_model(before)
+                            self._client_model = before
                     except Exception:
                         # Swapping back failed, so the client is gone; let the
                         # handler below report the real failure and drop it.
@@ -565,6 +617,13 @@ class Controller:
         time_delta = datetime.now() - time_start
 
         _, result = strip_mood_tag(result)
+        routing = router.mode(self.settings)
+        if routing != "off":
+            self._route_context[self._conversation or ""] = (
+                f"User: {prompt.prompt[:300]}\nAssistant: {result[:300]}")
+        light = router.models(self.settings)["light"]
+        if routing == "on" and self.session_id and self._client_model not in (None, light):
+            self._routed_up.add(self.session_id)
         if self.status:
             self.status.turn_finished(result)
         self.last_update = datetime.now()
