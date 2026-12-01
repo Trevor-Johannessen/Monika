@@ -7,17 +7,17 @@ from elevenlabs.types.voice_settings import VoiceSettings
 from credentials import read_key
 
 # Eleven v4 has no style setting: lower stability means a wider emotional range.
-_DEFAULT_SETTINGS = VoiceSettings(stability=0.5, similarity_boost=0.75)
+_DEFAULT_SETTINGS = VoiceSettings(stability=0.7, similarity_boost=0.75)
 _MOOD_SETTINGS = {
-    "excited": VoiceSettings(stability=0.3, similarity_boost=0.75),
-    "happy": VoiceSettings(stability=0.35, similarity_boost=0.75),
-    "alert": VoiceSettings(stability=0.35, similarity_boost=0.75),
-    "weather": VoiceSettings(stability=0.4, similarity_boost=0.75),
-    "music": VoiceSettings(stability=0.35, similarity_boost=0.75),
-    "thinking": VoiceSettings(stability=0.55, similarity_boost=0.75),
+    "excited": VoiceSettings(stability=0.55, similarity_boost=0.75),
+    "happy": VoiceSettings(stability=0.6, similarity_boost=0.75),
+    "alert": VoiceSettings(stability=0.6, similarity_boost=0.75),
+    "weather": VoiceSettings(stability=0.62, similarity_boost=0.75),
+    "music": VoiceSettings(stability=0.6, similarity_boost=0.75),
+    "thinking": VoiceSettings(stability=0.72, similarity_boost=0.75),
     "neutral": _DEFAULT_SETTINGS,
-    "sad": VoiceSettings(stability=0.65, similarity_boost=0.75),
-    "sleepy": VoiceSettings(stability=0.7, similarity_boost=0.75),
+    "sad": VoiceSettings(stability=0.8, similarity_boost=0.75),
+    "sleepy": VoiceSettings(stability=0.85, similarity_boost=0.75),
 }
 
 def _settings_for_mood(mood):
