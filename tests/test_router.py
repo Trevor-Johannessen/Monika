@@ -1,4 +1,4 @@
-"""Model routing: fallbacks, shadow vs on, the turn hook and the sub-agent hook.
+"""Routing: fallbacks, shadow vs on, turn effort, background models and the sub-agent hook.
 
 The Decisions API is never called: router._post (the HTTP layer) is replaced.
 """
@@ -24,13 +24,17 @@ from claude_agent_sdk import ResultMessage
 from prompt import Prompt
 
 HAIKU, SONNET, OPUS = "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"
-SETTINGS = {"default_model": SONNET, "escalation_model": SONNET, "coding_model": OPUS,
+SETTINGS = {"default_model": SONNET, "coding_model": OPUS,
             "router_threshold": 0.6, "router_timeout_ms": 800}
 
 
-def answer(tier, confidence=0.9):
-    return {"answers": [{"type": "choice", "name": "tier", "choice": tier,
+def answer(tier, confidence=0.9, name="tier"):
+    return {"answers": [{"type": "choice", "name": name, "choice": tier,
                          "confidence": confidence}]}
+
+
+def effort(level, confidence=0.9):
+    return answer(level, confidence, name="effort")
 
 
 class RouterCase(unittest.TestCase):
@@ -208,21 +212,32 @@ class SubagentHookTests(RouterCase):
         def matchers(opts):
             return [m.matcher for m in opts.hooks["PreToolUse"]]
         self.assertIn("Task|Agent",
-                      matchers(agent.build_orchestrator_options(SETTINGS, *[mock.MagicMock()] * 7)))
+                      matchers(agent.build_orchestrator_options(SETTINGS, *[mock.MagicMock()] * 6)))
         self.assertIn("Task|Agent", matchers(agent.build_background_options(SETTINGS)))
 
 
 class FakeClient:
+    """Records the effort changes the controller sends; never changes model."""
+
     def __init__(self):
+        self.efforts = []
         self.models = []
-        self.fail_set_model = False
+        self.fail = False
+        client = self
+
+        class FakeQuery:
+            async def _send_control_request(self, request):
+                if client.fail:
+                    raise RuntimeError("control request failed")
+                assert request["subtype"] == "apply_flag_settings"
+                client.efforts.append(request["settings"]["effortLevel"])
+                return {}
+        self._query = FakeQuery()
 
     async def query(self, prompt):
         pass
 
     async def set_model(self, model):
-        if self.fail_set_model:
-            raise RuntimeError("no such model")
         self.models.append(model)
 
     async def receive_response(self):
@@ -230,80 +245,114 @@ class FakeClient:
                             num_turns=1, session_id="s1", result="ok")
 
 
+class EffortDecisionTests(RouterCase):
+
+    def decide_effort(self, **settings):
+        return asyncio.run(router.decide_effort({**SETTINGS, **settings}, "fix the bug in x.py"))
+
+    def test_a_confident_answer_is_the_effort(self):
+        self.reply = effort("xhigh")
+        d = self.decide_effort()
+        self.assertEqual((d.tier, d.outcome), ("xhigh", "ok"))
+
+    def test_the_question_offers_low_to_xhigh_never_max(self):
+        self.reply = effort("low")
+        self.decide_effort()
+        question = self.calls[0][1]["questions"][0]
+        self.assertEqual(question["name"], "effort")
+        self.assertEqual([c["value"] for c in question["choices"]],
+                         ["low", "medium", "high", "xhigh"])
+
+    def test_max_and_tiers_are_bad_answers(self):
+        for bad in ("max", "heavy"):
+            self.reply = effort(bad)
+            self.assertEqual(self.decide_effort().outcome, "bad_answer")
+
+    def test_low_confidence_is_the_turn_effort(self):
+        self.reply = effort("xhigh", 0.3)
+        d = self.decide_effort()
+        self.assertEqual((d.tier, d.outcome), ("medium", "low_confidence"))
+        d = self.decide_effort(turn_effort="high")
+        self.assertEqual(d.tier, "high")
+
+    def test_turn_effort_never_max(self):
+        self.assertEqual(router.turn_effort({"turn_effort": "max"}), "medium")
+        self.assertEqual(router.turn_effort({}), "medium")
+
+
 class TurnTests(RouterCase):
 
-    def controller(self, mode):
-        c = controller_mod.Controller({**SETTINGS, "router_mode": mode, "router_turns": True},
-                                      voice=None)
-        c._client, c._client_model = FakeClient(), SONNET
+    def controller(self, mode, **settings):
+        c = controller_mod.Controller({**SETTINGS, "router_mode": mode, "router_turns": True,
+                                       **settings}, voice=None)
+        c._client, c._client_effort = FakeClient(), "medium"
         return c
 
     def turn(self, c, text="hi"):
         return asyncio.run(c.prompt(Prompt(prompt=text)))
 
+    def test_main_turns_run_on_opus_with_adaptive_thinking(self):
+        opts = agent.build_orchestrator_options(SETTINGS, *[mock.MagicMock()] * 6)
+        self.assertEqual((opts.model, opts.thinking, opts.effort),
+                         (OPUS, {"type": "adaptive"}, "medium"))
+        self.assertNotIn("mcp__control__escalate_to_sonnet", opts.allowed_tools)
+
     def test_off_never_routes(self):
         c = self.controller("off")
         self.turn(c)
-        self.assertEqual((self.calls, c._client.models, self.log()), ([], [], []))
+        self.assertEqual((self.calls, c._client.efforts, self.log()), ([], [], []))
 
-    def test_shadow_logs_but_keeps_the_model(self):
+    def test_router_turns_false_never_routes(self):
+        c = self.controller("on", router_turns=False)
+        self.turn(c)
+        self.assertEqual((self.calls, c._client.efforts), ([], []))
+
+    def test_shadow_logs_but_keeps_the_effort(self):
         c = self.controller("shadow")
+        self.reply = effort("xhigh")
         self.turn(c)
-        self.assertEqual(c._client.models, [])
-        self.assertEqual((self.log()[0]["model"], self.log()[0]["actual"]), (HAIKU, SONNET))
+        self.assertEqual(c._client.efforts, [])
+        entry = self.log()[0]
+        self.assertEqual((entry["kind"], entry["tier"], entry["model"], entry["actual"]),
+                         ("turn", "xhigh", "xhigh", "medium"))
 
-    def test_on_moves_a_light_turn_to_haiku(self):
+    def test_on_sets_the_effort_and_never_the_model(self):
         c = self.controller("on")
+        self.reply = effort("low")
         self.assertEqual(self.turn(c), "ok")
-        self.assertEqual((c._client.models, c._client_model), ([HAIKU], HAIKU))
+        self.reply = effort("xhigh")
+        self.turn(c)
+        self.assertEqual((c._client.efforts, c._client_effort, c._client.models),
+                         (["low", "xhigh"], "xhigh", []))
+        self.assertEqual([e["actual"] for e in self.log()], ["low", "xhigh"])
 
-    def test_heavy_runs_on_standard_never_opus(self):
+    def test_the_same_effort_is_not_sent_again(self):
         c = self.controller("on")
-        c._client_model = HAIKU
-        self.reply = answer("heavy")
+        self.reply = effort("medium")
         self.turn(c)
-        self.assertEqual(c._client.models, [SONNET])
+        self.assertEqual(c._client.efforts, [])
 
-    def test_once_up_a_session_stays_up(self):
+    def test_effort_can_come_back_down(self):
         c = self.controller("on")
-        self.reply = answer("standard")
-        self.turn(c)
-        self.reply = answer("light")
-        self.turn(c)
-        self.assertEqual((c._client.models, c._client_model), ([], SONNET))
-        # A fresh session starts over.
-        c.clear_session()
-        c._drop_client = False  # keep the fake client instead of starting a real CLI
-        c._client, c._client_model = FakeClient(), SONNET
-        self.turn(c)
-        self.assertEqual(c._client.models, [HAIKU])
+        for level in ("xhigh", "low"):
+            self.reply = effort(level)
+            self.turn(c)
+        self.assertEqual(c._client.efforts, ["xhigh", "low"])
 
-    def test_a_router_failure_runs_on_the_default_model(self):
+    def test_a_router_failure_runs_at_the_turn_effort(self):
         c = self.controller("on")
-        c._client_model = HAIKU
+        c._client_effort = "xhigh"
         self.reply = requests.Timeout()
         self.turn(c)
-        self.assertEqual(c._client.models, [SONNET])
+        self.assertEqual(c._client.efforts, ["medium"])
+        self.assertEqual(self.log()[0]["outcome"], "timeout")
 
-    def test_a_failed_switch_does_not_lose_the_turn(self):
+    def test_a_failed_change_does_not_lose_the_turn(self):
         c = self.controller("on")
-        c._client.fail_set_model = True
+        c._client.fail = True
+        self.reply = effort("high")
         self.assertEqual(self.turn(c), "ok")
-        self.assertEqual(self.log()[0]["actual"], SONNET)
-
-    def test_escalating_from_light_stays_up_when_on(self):
-        c = self.controller("on")
-        orig = c._client.receive_response
-
-        async def escalate_once():
-            if not c._client.models[1:]:
-                c._request_escalation()
-            async for m in orig():
-                yield m
-        c._client.receive_response = escalate_once
-        self.turn(c)
-        self.assertEqual((c._client.models, c._client_model), ([HAIKU, SONNET], SONNET))
-        self.assertIn("s1", c._routed_up)
+        self.assertEqual(self.log()[0]["actual"], "medium")
 
 
 if __name__ == "__main__":

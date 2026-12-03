@@ -6,7 +6,8 @@
   "webhooks": [],
   "verbose": false,
   "default_model": "claude-sonnet-5-5",
-  "escalation_model": "claude-sonnet-5-5",
+  "turn_model": "claude-opus-5-5",
+  "turn_effort": "medium",
   "coding_model": "claude-opus-5-5",
   "voice_speed": 1.2,
   "inital_prompt": "",
@@ -15,7 +16,7 @@
   "minecraft_rcon_password": "",
   "notify_urls": {},
   "router_mode": "off",
-  "router_turns": false,
+  "router_turns": true,
   "router_models": {
     "light": "claude-haiku-5-5",
     "standard": "claude-sonnet-5-5",

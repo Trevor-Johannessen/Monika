@@ -32,7 +32,7 @@ class TurnLimitTest(unittest.IsolatedAsyncioTestCase):
         return await self.controller._consume(FakeClient(message), None, speech)
 
     def test_both_kinds_of_turn_are_capped(self):
-        args = [mock.MagicMock()] * 7
+        args = [mock.MagicMock()] * 6
         self.assertEqual(agent.build_orchestrator_options({}, *args).max_turns, agent.MAX_TURNS)
         self.assertEqual(agent.build_background_options({}).max_turns, agent.BACKGROUND_MAX_TURNS)
 

@@ -1,9 +1,11 @@
-"""Pick a model tier for a request with the OpenAI Decisions API.
+"""Route requests with the OpenAI Decisions API.
 
-One `choice` question to gpt-6-luna: is this light, standard or heavy work?
-Any failure (no key, HTTP error, timeout, refusal, odd answer) returns no tier,
-and the caller keeps today's behaviour; a confident-enough answer below the
-threshold is "standard". Every decision is logged to ~/.monika/routing.jsonl.
+One `choice` question to gpt-6-luna. Background jobs and sub-agents get a model
+tier (light, standard or heavy); main turns, which always run on one model, get
+a thinking effort (low, medium, high or xhigh). Any failure (no key, HTTP
+error, timeout, refusal, odd answer) returns no answer, and the caller keeps
+today's behaviour; an answer below the threshold is the middle option.
+Every decision is logged to ~/.monika/routing.jsonl.
 
 router_mode: "off" (default: never called), "shadow" (ask and log, change
 nothing) or "on".
@@ -50,6 +52,20 @@ CHOICES = [
                                       "design; infrastructure or server changes."},
 ]
 
+# Main turns: how hard to think. Never "max".
+EFFORTS = ("low", "medium", "high", "xhigh")
+DEFAULT_EFFORT = "medium"
+EFFORT_CHOICES = [
+    {"value": "low", "description": "Chat, a quick lookup, a single tool call, device control "
+                                    "(lights, music, timers), reading back stored facts."},
+    {"value": "medium", "description": "A few steps or tools, a short explanation, a simple "
+                                       "plan, or a reply that needs some care."},
+    {"value": "high", "description": "Multi-step work, research across sources, writing or "
+                                     "summarising, planning, comparing options."},
+    {"value": "xhigh", "description": "Hard reasoning: writing, changing, debugging or reviewing "
+                                      "code; system design; infrastructure or server changes."},
+]
+
 
 @dataclass
 class Decision:
@@ -68,15 +84,19 @@ def models(settings) -> dict:
     return {**DEFAULT_MODELS, **(settings.get("router_models") or {})}
 
 
-def _body(text, kind, context, attachments):
+def _evidence(text, context, attachments):
     evidence = f"Request:\n{text[:MAX_TEXT]}"
     if context:
         evidence += f"\n\nPrevious exchange, for context only:\n{context[:MAX_CONTEXT]}"
     if attachments:
         evidence += f"\n\nAttached files: {', '.join(attachments)}"
+    return evidence
+
+
+def _body(text, kind, context, attachments):
     return {
         "model": MODEL,
-        "input": evidence,
+        "input": _evidence(text, context, attachments),
         "questions": [{
             "type": "choice",
             "name": "tier",
@@ -145,6 +165,40 @@ async def decide(settings, text, kind, context="", attachments=()) -> Decision:
     if decision.tier is not None and decision.confidence < threshold:
         decision.tier, decision.outcome = "standard", "low_confidence"
     return decision
+
+
+def _effort_body(text, context, attachments):
+    return {
+        "model": MODEL,
+        "input": _evidence(text, context, attachments),
+        "questions": [{
+            "type": "choice",
+            "name": "effort",
+            "instructions": (f"The request is {KINDS['turn']}. How hard does the assistant need "
+                             "to think to handle it well? Pick the lowest effort that will do "
+                             "it well."),
+            "choices": EFFORT_CHOICES,
+        }],
+    }
+
+
+async def decide_effort(settings, text, context="", attachments=()) -> Decision:
+    """Ask how hard a main turn should think. Decision.tier is the effort.
+
+    Never raises; below the threshold the answer is the default effort.
+    """
+    timeout = settings.get("router_timeout_ms", 800) / 1000
+    threshold = settings.get("router_threshold", 0.6)
+    decision = await ask(_effort_body(text or "", context, list(attachments)), EFFORTS, timeout)
+    if decision.tier is not None and decision.confidence < threshold:
+        decision.tier, decision.outcome = turn_effort(settings), "low_confidence"
+    return decision
+
+
+def turn_effort(settings) -> str:
+    """The effort a main turn runs at when the router does not pick one."""
+    value = settings.get("turn_effort", DEFAULT_EFFORT)
+    return value if value in EFFORTS else DEFAULT_EFFORT
 
 
 def record(settings, kind, decision: Decision, model, actual, run_mode=None):

@@ -93,12 +93,6 @@ BACKGROUND_DONE = (
     "Tell the user the outcome now, briefly."
 )
 
-ESCALATION_PROMPT = (
-    "Continue. Give the user's last message a complete, careful answer now, "
-    "using the extra reasoning you have here."
-)
-
-
 TURN_LIMIT_REPLY = "I hit my step limit on that one and stopped, so it may be only partly done."
 
 
@@ -107,8 +101,8 @@ class Controller:
     # What GET /status reports. A class default of None keeps tests that build
     # a bare Controller with __new__ working; __init__ gives each one its own.
     status = None
-    # The model the live client is on, None when there is no client.
-    _client_model = None
+    # The effort the live client is set to, None when there is no client.
+    _client_effort = None
 
     def __init__(self, settings, voice):
         self.settings = settings
@@ -145,12 +139,8 @@ class Controller:
         self.history: list[dict] = []  # display-only, for webhooks
         self.initial_prompt = settings.get("inital_prompt", "")
         self.webhooks = settings.get("webhooks", [])
-        self._escalate = False
-        self.escalation_model = settings.get("escalation_model", "claude-sonnet-5")
-        self.default_model = settings.get("default_model", "claude-haiku-4-5-20251001")
         self._base_options: ClaudeAgentOptions = build_orchestrator_options(
-            settings, self.clear_session, voice, lambda: self._spoken,
-            self._request_escalation, lambda: self._speech,
+            settings, self.clear_session, voice, lambda: self._spoken, lambda: self._speech,
             self.start_background, lambda: (self._source, self._reply_to),
         )
         # One long-lived CLI for the whole conversation, instead of a fresh
@@ -160,15 +150,9 @@ class Controller:
         self._drop_client = False
         self._cleared = False
         self._lock = asyncio.Lock()
-        # Routing: sessions that have moved up off the light model stay up
-        # (switching models re-reads the whole history uncached), and the last
-        # exchange per conversation, so "yes, do that" can be routed.
-        self._routed_up: set[str] = set()
+        # Routing: the last exchange per conversation, so "yes, do that" can be routed.
         self._route_context: dict[str, str] = {}
         self._restore_session()
-
-    def _request_escalation(self):
-        self._escalate = True
 
     def _restore_session(self):
         """Pick the live session back up after a restart, if it is still fresh.
@@ -260,7 +244,7 @@ class Controller:
     async def _disconnect(self):
         client, self._client = self._client, None
         self._drop_client = False
-        self._client_model = None
+        self._client_effort = None
         if client is None:
             return
         try:
@@ -278,42 +262,32 @@ class Controller:
         client = ClaudeSDKClient(options=opts)
         await client.connect()
         self._client = client
-        self._client_model = opts.model
+        self._client_effort = opts.effort
         return client
 
     async def _route_turn(self, client, prompt: Prompt):
-        """Put the live client on the model the router picks for this turn.
+        """Set the live client's thinking effort to what the router picks.
 
-        Light or standard only: the live client has thinking disabled, which
-        Opus rejects, so heavy work runs on standard (and is handed to a
-        background job from there). Shadow mode only logs.
+        The model never changes. The CLI sends a changed effort as a
+        per-message setting, so it costs no reconnect and keeps the prompt
+        cache. A router failure runs at turn_effort. Shadow mode only logs.
         """
         current = router.mode(self.settings)
         if current == "off" or not self.settings.get("router_turns"):
             return
-        if current == "on" and self.session_id in self._routed_up:
-            # Already up on a non-light model, which it keeps until the
-            # session resets, so there is nothing left to ask.
-            return
         key = self._conversation or ""
-        decision = await router.decide(
-            self.settings, prompt.prompt, "turn", context=self._route_context.get(key, ""),
+        decision = await router.decide_effort(
+            self.settings, prompt.prompt, context=self._route_context.get(key, ""),
             attachments=[str(a.get("media_type") or "file") for a in prompt.attachments or []])
-        tiers = router.models(self.settings)
-        if decision.tier is None:
-            choice = self.default_model
-        elif decision.tier == "light" and self.session_id not in self._routed_up:
-            choice = tiers["light"]
-        else:
-            choice = tiers["standard"]
-        if current == "on" and choice != self._client_model:
+        choice = decision.tier or router.turn_effort(self.settings)
+        if current == "on" and choice != self._client_effort:
             try:
-                await client.set_model(choice)
-                self._client_model = choice
+                await _set_effort(client, choice)
+                self._client_effort = choice
             except Exception as exc:
-                # Stay on the current model rather than lose the turn.
-                print(f"Could not switch to {choice}: {exc!r}")
-        router.record(self.settings, "turn", decision, choice, self._client_model)
+                # Stay at the current effort rather than lose the turn.
+                print(f"Could not set effort {choice}: {exc!r}")
+        router.record(self.settings, "turn", decision, choice, self._client_effort)
 
     def _check_inactivity(self):
         # Only the room conversation times out; a keyed one (a Discord
@@ -559,7 +533,6 @@ class Controller:
         splitter = SentenceSplitter()
         time_start = datetime.now()
         result = ""
-        self._escalate = False
         try:
             client = await self._ensure_client()
             await self._route_turn(client, prompt)
@@ -568,32 +541,6 @@ class Controller:
             else:
                 await client.query(send_text)
             result, _ = await self._consume(client, splitter, speech)
-
-            if self._escalate and not self._interrupted:
-                self._escalate = False
-                # Same session, stronger model, no second process: swap the
-                # model on the live client and swap it back afterwards.
-                before = self._client_model or self.default_model
-                if before != self.escalation_model:
-                    await client.set_model(self.escalation_model)
-                    self._client_model = self.escalation_model
-                try:
-                    await client.query(ESCALATION_PROMPT)
-                    escalated, saw_result = await self._consume(
-                        client, SentenceSplitter(), speech
-                    )
-                    if saw_result and escalated:
-                        result = escalated
-                finally:
-                    try:
-                        # With routing on, an escalated session stays up.
-                        if self._client_model != before and router.mode(self.settings) != "on":
-                            await client.set_model(before)
-                            self._client_model = before
-                    except Exception:
-                        # Swapping back failed, so the client is gone; let the
-                        # handler below report the real failure and drop it.
-                        pass
         except BaseException:
             # A CLI that has fallen over would otherwise poison every later
             # turn; the old process-per-prompt healed itself by dying. Keep the
@@ -618,9 +565,6 @@ class Controller:
         if routing != "off":
             self._route_context[self._conversation or ""] = (
                 f"User: {prompt.prompt[:300]}\nAssistant: {result[:300]}")
-        light = router.models(self.settings)["light"]
-        if routing == "on" and self.session_id and self._client_model not in (None, light):
-            self._routed_up.add(self.session_id)
         if self.status:
             self.status.turn_finished(result)
         self.last_update = datetime.now()
@@ -641,6 +585,17 @@ class Controller:
 
         self.update_webhook()
         return result
+
+
+async def _set_effort(client: ClaudeSDKClient, effort: str):
+    """Set the thinking effort for the live session's next turns.
+
+    The SDK has no method for this, so send the CLI's own apply_flag_settings
+    control request (effortLevel), through the client's private query handle.
+    Verified on claude-agent-sdk 0.1.81 with CLI 2.1.334.
+    """
+    await client._query._send_control_request(
+        {"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}})
 
 
 async def _one_message(text: str, blocks: list[dict]):

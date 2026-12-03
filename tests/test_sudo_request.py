@@ -17,7 +17,7 @@ def control_server():
     """Build the orchestrator's control server with request_approval replaced by a recorder."""
     options = orchestrationAgent.build_orchestrator_options(
         {}, on_clear=lambda: None, voice=None, is_spoken=lambda: False,
-        on_escalate=lambda: None, get_speech=lambda: None,
+        get_speech=lambda: None,
         on_background=lambda d, p: None, get_origin=lambda: ("", None),
     )
     return options.mcp_servers["control"]["instance"]
