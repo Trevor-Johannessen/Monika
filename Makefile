@@ -10,27 +10,24 @@ VENV := /mnt/fs1/shared/venvs/monika
 # The account the services run as, which owns the deployed files.
 SERVICE_USER := svc-monika
 DEPLOY := /usr/local/sbin/monika-deploy
-SUDOERS := /etc/sudoers.d/50-monika
 
 # monika-deploy carries the same exclude list.
 dryrun:
 	rsync -avn ${EXCLUDE_FLAGS} --exclude=monika-deploy --exclude='*.sudoers' ./ \ /usr/local/bin/monika/
 
 # Deploy the code on deploy1. Runs as tjohannessen or svc-monika: both may run
-# the installer through sudo without a password (see 50-monika.sudoers).
+# the installer through sudo without a password (rule in the central /etc/sudoers, managed by Salt in infra/salt).
 install:
 	@test -x $(DEPLOY) || { echo "No $(DEPLOY) yet: run 'make installer' as root first." >&2; exit 1; }
 	sudo -n $(DEPLOY)
 
 # Install or update the installer itself and everything root-level: the deploy
-# script, its sudoers rule, the unit files, the firewall ports and the state
+# script, the unit files, the firewall ports and the state
 # directories. Run as root on deploy1 (through the approval flow). Then deploys
 # the code once.
 installer:
 	@test "$$(id -u)" -eq 0 || { echo "make installer must run as root." >&2; exit 1; }
-	visudo -cf 50-monika.sudoers
 	install -o root -g root -m 0755 monika-deploy $(DEPLOY)
-	install -o root -g root -m 0440 50-monika.sudoers $(SUDOERS)
 	# install -m, not cp: the NFS home forces 0711, and systemd grumbles about
 	# executable unit files.
 	install -o root -g root -m 0644 $(SERVICES:%=%.service) /etc/systemd/system/
@@ -55,7 +52,7 @@ installer:
 uninstall:
 	@test "$$(id -u)" -eq 0 || { echo "make uninstall must run as root." >&2; exit 1; }
 	-systemctl disable --now $(SERVICES)
-	rm -f $(SERVICES:%=/etc/systemd/system/%.service) $(DEPLOY) $(SUDOERS)
+	rm -f $(SERVICES:%=/etc/systemd/system/%.service) $(DEPLOY)
 	systemctl daemon-reload
 	rm -rf /usr/local/bin/monika
 	rm -rf /etc/monika

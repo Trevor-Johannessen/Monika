@@ -1,11 +1,11 @@
 #!/bin/sh
 # Deploy Monika's code on deploy1. Installed root-owned at
 # /usr/local/sbin/monika-deploy by `make installer`; tjohannessen and
-# svc-monika may run it with sudo and no password (/etc/sudoers.d/50-monika),
+# svc-monika may run it with sudo and no password (central /etc/sudoers, Salt),
 # and do so through `make install`.
 #
 # It deploys only what runs as svc-monika: the code, settings.json, .env, the
-# claude CLI and the venv's packages. Unit files, the sudoers rule, the
+# claude CLI and the venv's packages. Unit files, the
 # firewall, /etc/monika and this script are root-level and change only through
 # `make installer`, which goes through the approval flow. It takes no arguments
 # and the source path is fixed, so the sudo rule grants nothing beyond "deploy
