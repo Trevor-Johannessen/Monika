@@ -18,6 +18,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     AssistantMessage,
+    CLIJSONDecodeError,
     ResultMessage,
     StreamEvent,
     TextBlock,
@@ -391,6 +392,9 @@ class Controller:
                     result = msg.result or ""
                     if msg.is_error:
                         result = f"It failed: {result or msg.subtype}"
+        except CLIJSONDecodeError:
+            # Usually one tool result bigger than sdk_max_buffer_bytes.
+            result = "It failed: a tool returned more output than Monika can read in one go."
         except Exception as exc:
             result = f"It failed: {exc}"
         finally:

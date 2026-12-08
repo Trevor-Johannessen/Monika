@@ -69,6 +69,13 @@ You are a background worker for Monika, a home assistant. Nobody is watching you
 # longest real turn in a week of use (2026-11) took six. Background jobs do more per request.
 MAX_TURNS = 25
 BACKGROUND_MAX_TURNS = 50
+# The SDK's default cap on one stream-json line from the CLI is 1 MB; a single
+# big tool result is longer and kills the whole query.
+DEFAULT_MAX_BUFFER_BYTES = 32 * 1024 * 1024
+
+
+def max_buffer_size(settings):
+    return settings.get("sdk_max_buffer_bytes") or DEFAULT_MAX_BUFFER_BYTES
 
 
 def build_background_options(settings, coding=False, model=None):
@@ -90,6 +97,7 @@ def build_background_options(settings, coding=False, model=None):
         model=model,
         # Opus 5.5 rejects disabled thinking.
         thinking={"type": "adaptive" if "opus" in model else "disabled"},
+        max_buffer_size=max_buffer_size(settings),
         **({"cli_path": DEPLOYED_CLI} if os.path.isfile(DEPLOYED_CLI) else {}),
     )
 
@@ -230,5 +238,6 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, get_speech,
         effort=router.turn_effort(settings),
         # Text deltas, so a sentence can be spoken before the turn finishes.
         include_partial_messages=True,
+        max_buffer_size=max_buffer_size(settings),
         **({"cli_path": DEPLOYED_CLI} if os.path.isfile(DEPLOYED_CLI) else {}),
     )
