@@ -16,6 +16,7 @@ from controller import Controller
 from speech import SpeechStream
 import asyncio
 import chat
+import timers
 import dashboard
 import json
 import requests
@@ -47,8 +48,9 @@ chat.register(app, voice, controller)
 @app.get("/status")
 async def status():
     """What Monika is doing right now: idle, thinking (and in which tool),
-    speaking or replying, done (with the reply), plus background jobs."""
-    return controller.status.snapshot()
+    speaking or replying, done (with the reply), plus background jobs and
+    pending spoken timers."""
+    return {**controller.status.snapshot(), "timers": timers.pending()}
 
 
 @app.post("/prompt")
