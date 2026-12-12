@@ -83,8 +83,10 @@ class SpeechStream:
     `_out` as they arrive from the TTS; the HTTP response body iterates them.
     """
 
-    def __init__(self, voice, directory=None, verbose=False, settings=None):
+    def __init__(self, voice, directory=None, verbose=False, settings=None, silenced=None):
         self._voice = voice
+        # Callable: True while sentences must not be spoken (mute.py).
+        self._silenced = silenced
         self._directory = directory
         self._verbose = verbose
         self._settings = settings or {}
@@ -106,6 +108,8 @@ class SpeechStream:
     def say(self, text):
         """Queue one sentence. Safe to call from a tool or the turn loop."""
         text = (text or "").strip()
+        if self._silenced is not None and self._silenced():
+            return
         if text and not self._closed:
             choice = None
             if stability.mode(self._settings) != "off":

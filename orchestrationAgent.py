@@ -7,6 +7,7 @@ from datetime import datetime
 
 import requests
 
+import mute
 import router
 
 sys.path.insert(0, "/usr/local/lib/homelab")
@@ -56,6 +57,8 @@ When the attributes contain "source": "discord", the user is typing to you on Di
 How your reply reaches the user changes from turn to turn, and every prompt ends with a Delivery line telling you which it is this time. When it says your words are spoken as you write them, then before a job that needs tools or will take a moment, write one short plain sentence naming the general topic -- never the individual steps or components -- then do the work, then write the answer, and do not repeat that lead-in in the answer because the user has already heard it. The one exception on such a turn is a bare music playback control -- pause, play or resume, next song, previous song: say nothing at all, neither a lead-in nor a confirmation, just do it and end the turn with an empty reply; only a failure, such as nothing playing, gets one short sentence. When it says only your finished reply is spoken, write no lead-in at all: nothing you write before the end is ever heard, so the final answer has to carry everything on its own. When it says the turn is written and not spoken, just answer. Never use markdown, lists, headings or symbols in a reply that will be spoken: write the words you want said. The `say` tool is only for a sentence that has to be spoken from inside a long run of tool calls, where you cannot write ordinary text; it always speaks in the room, and it is a tool, never a skill.
 
 Anything that will take more than a few seconds of work -- research, a multi-step job, anything you would otherwise hand to the Task tool -- goes to start_background_task instead, so the user can keep talking to you while it runs. Give it a short description and a complete, self-contained prompt (the worker sees nothing of this conversation), say in one short sentence that you are on it, and end your turn; do not wait for it. When it finishes, its result arrives as a message starting "[Background task finished"; tell the user the outcome then. Quick lookups that take a single tool call stay in the foreground.
+
+You can be muted. When the user asks you to mute yourself, be quiet, stop talking, go text-only or unmute, call set_mute: "text" when they want replies in writing (text mute, "send it to Discord"), "full" for complete silence, "off" to unmute, with minutes when they give a duration ("for an hour" is 60) and none for "until I say so". Confirm in a few words, such as "Muted for an hour." -- the turn that mutes you is still spoken, and so is the confirmation that you are unmuted. A Mute line after the Delivery line means you are muted right now.
 
 Never send a prompt to yourself: no request to your own /prompt endpoint (port 3333 or 3334, on any host) and no running the `monika` command. You are already running, so it would only wait on the turn you are in. If the user asks whether you can hear them or whether something is working, answer them directly.
 """.strip()
@@ -130,6 +133,14 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, get_speech,
         # blast audio into the room, so the turn has to have asked for audio.
         if not is_spoken():
             return {"content": [{"type": "text", "text": "This turn is not spoken; nothing was said."}]}
+        # A streaming turn's stream handles mute itself; anything else is
+        # posted to Discord (text mute) or dropped (full mute) here.
+        muted = mute.mode()
+        if get_speech() is None and muted == "text":
+            await asyncio.to_thread(mute.post_text, settings, args["text"])
+            return {"content": [{"type": "text", "text": "Muted: posted to Discord as text instead. That is expected; do not retry."}]}
+        if get_speech() is None and muted == "full":
+            return {"content": [{"type": "text", "text": "Fully muted: nothing was said. That is expected; do not retry."}]}
         # A streaming turn already has one ordered PCM stream going to the
         # speaker; joining it keeps this sentence in sequence and costs no TTS
         # round trip inside the tool call.
@@ -155,6 +166,25 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, get_speech,
         except Exception as exc:
             return {"content": [{"type": "text", "text": f"Could not speak: {exc}"}], "is_error": True}
         return {"content": [{"type": "text", "text": "Spoken."}]}
+
+    @tool("set_mute", "Mute or unmute yourself. mode: \"text\" (nothing spoken in the room, replies go to Discord), \"full\" (nothing spoken or sent), \"off\" (unmute). minutes: how long, after which you unmute on your own; omit for until turned off.", {
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "enum": list(mute.MODES)},
+            "minutes": {"type": "number", "exclusiveMinimum": 0},
+        },
+        "required": ["mode"],
+    })
+    async def set_mute(args):
+        try:
+            state = mute.set_mode(args["mode"], args.get("minutes"))
+        except (ValueError, OSError) as exc:
+            return {"content": [{"type": "text", "text": f"Could not change mute: {exc}"}], "is_error": True}
+        if state["mode"] == "off":
+            text = "Unmuted."
+        else:
+            text = f"Muted ({state['mode']}) " + (f"for {round(state['remaining_s'] / 60)} minutes." if state["until"] else "until turned off.")
+        return {"content": [{"type": "text", "text": text + " Confirm in a few words."}]}
 
     @tool("start_background_task", "Start a job that runs in the background while you keep talking to the user. The worker has your Bash, WebSearch and skills but sees none of this conversation, so the prompt must be complete on its own. Its result comes back to you as a later message. Set coding to true for programming work (writing, changing, debugging or reviewing code), which runs it on a stronger coding model; leave it false for everything else. After calling this, tell the user you are on it and end your turn.", {
         "type": "object",
@@ -206,7 +236,7 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, get_speech,
     control_server = create_sdk_mcp_server(
         name="control",
         version="1.0.0",
-        tools=[clear_context, say, start_background_task, request_sudo_approval],
+        tools=[clear_context, say, set_mute, start_background_task, request_sudo_approval],
     )
 
     return ClaudeAgentOptions(
@@ -218,6 +248,7 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, get_speech,
             "Task",
             "mcp__control__clear_context",
             "mcp__control__say",
+            "mcp__control__set_mute",
             "mcp__control__start_background_task",
             "mcp__control__request_sudo_approval",
         ],

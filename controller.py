@@ -14,6 +14,7 @@ import requests
 
 import conversations
 import led_jobs
+import mute
 import router
 from claude_agent_sdk import (
     ClaudeAgentOptions,
@@ -75,6 +76,19 @@ DELIVERY_WHOLE = (
 DELIVERY_SILENT = (
     "\n\nDelivery: this turn is written, not spoken. Nothing is said aloud."
 )
+
+MUTED = {
+    "text": (
+        "\n\nMute: you are text-muted. Nothing you write is spoken in the room; "
+        "your finished reply is posted to Discord instead, so keep it short and "
+        "skip the lead-in."
+    ),
+    "full": (
+        "\n\nMute: you are fully muted. Nothing you write is spoken or sent "
+        "anywhere, though the turn is still logged. Do what was asked and keep "
+        "the reply to a few words."
+    ),
+}
 
 INTERRUPTED_SILENT = (
     "[The user cut in before you had said anything aloud, and what you were "
@@ -459,7 +473,15 @@ class Controller:
         task.add_done_callback(self._led_tasks.discard)
 
     async def _announce(self, text: str):
-        """Speak a reply nobody is waiting on an HTTP response for."""
+        """Speak a reply nobody is waiting on an HTTP response for.
+
+        Muted: text mute posts it to Discord instead, full mute drops it.
+        """
+        current = mute.mode()
+        if current != "off":
+            if current == "text":
+                await asyncio.to_thread(mute.post_text, self.settings, text)
+            return
         audio = await asyncio.to_thread(self._voice.generate_voice, text)
         await asyncio.to_thread(
             requests.post,
@@ -552,6 +574,8 @@ class Controller:
             send_text += DELIVERY_STREAMED if speech is not None else DELIVERY_WHOLE
         else:
             send_text += DELIVERY_SILENT
+        if self._spoken and mute.applies(self.settings, self._source):
+            send_text += MUTED.get(mute.mode(), "")
         if self._interruption_note:
             send_text = f"{self._interruption_note}\n\n{send_text}"
             self._interruption_note = None

@@ -16,6 +16,7 @@
   "minecraft_rcon_port": 25575,
   "minecraft_rcon_password": "",
   "notify_urls": {},
+  "mute_discord_reply_to": null,
   "router_mode": "off",
   "router_turns": true,
   "router_models": {

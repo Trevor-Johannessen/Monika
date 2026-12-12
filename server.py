@@ -20,6 +20,7 @@ import stability
 import timers
 import dashboard
 import json
+import mute
 import requests
 
 
@@ -51,7 +52,7 @@ async def status():
     """What Monika is doing right now: idle, thinking (and in which tool),
     speaking or replying, done (with the reply), plus background jobs and
     pending spoken timers."""
-    return {**controller.status.snapshot(), "timers": timers.pending()}
+    return {**controller.status.snapshot(), "timers": timers.pending(), "mute": mute.state()}
 
 
 # Runtime settings the user can change (the home screen's Monika app). Each is
@@ -59,6 +60,8 @@ async def status():
 RUNTIME_SETTINGS = {
     "voice_expressiveness": (stability.expressiveness, stability.set_expressiveness,
                              stability.EXPRESSIVENESS),
+    # Its optional "mute_minutes" companion is handled in the POST below.
+    "mute": (mute.mode, mute.set_mode, mute.MODES),
 }
 
 
@@ -66,13 +69,22 @@ RUNTIME_SETTINGS = {
 async def get_runtime_settings():
     """Runtime settings and the values each may take."""
     return {"settings": {k: read() for k, (read, _, _) in RUNTIME_SETTINGS.items()},
-            "options": {k: list(opts) for k, (_, _, opts) in RUNTIME_SETTINGS.items()}}
+            "options": {k: list(opts) for k, (_, _, opts) in RUNTIME_SETTINGS.items()},
+            "mute": mute.state()}
 
 
 @app.post("/settings")
 async def set_runtime_settings(body: dict = Body(...)):
     """Partial update, e.g. {"voice_expressiveness": "low"}. All or nothing:
-    400 for an unknown setting or value. Applies from the next sentence."""
+    400 for an unknown setting or value. Applies from the next sentence.
+    {"mute": "text", "mute_minutes": 60} mutes for an hour; without
+    mute_minutes it lasts until turned off."""
+    body = dict(body)
+    minutes = body.pop("mute_minutes", None)
+    if minutes is not None and ("mute" not in body or isinstance(minutes, bool)
+                                or not isinstance(minutes, (int, float)) or minutes <= 0):
+        raise HTTPException(status_code=400,
+                            detail="mute_minutes must be a positive number, sent with mute")
     for key, value in body.items():
         if key not in RUNTIME_SETTINGS:
             raise HTTPException(status_code=400, detail=f"unknown setting {key!r}")
@@ -81,7 +93,10 @@ async def set_runtime_settings(body: dict = Body(...)):
                                 f"{', '.join(RUNTIME_SETTINGS[key][2])}")
     try:
         for key, value in body.items():
-            RUNTIME_SETTINGS[key][1](value)
+            if key == "mute":
+                mute.set_mode(value, minutes)
+            else:
+                RUNTIME_SETTINGS[key][1](value)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not save: {exc}")
     return await get_runtime_settings()
@@ -123,17 +138,25 @@ async def stream_prompt(data: Prompt):
     model produces them; the response body is whatever that stream has
     synthesised so far, so playback begins while the model is still working.
     """
+    # A room turn that starts muted says nothing until it is unmuted (so
+    # "unmute" is confirmed aloud); one that starts unmuted is spoken to the
+    # end (so "mute yourself" is too).
+    muted_at_start = (mute.applies(settings, data.attributes.get("source"))
+                      and mute.mode() != "off")
     speech = SpeechStream(
         voice,
         directory=settings.get("voice_directory"),
         verbose=settings.get("verbose", False),
         settings=settings,
+        silenced=lambda: muted_at_start and mute.mode() != "off",
     )
 
     async def run_turn():
         try:
             response = await controller.prompt(data, speech=speech)
             print(f"BOT> {response}")
+            if muted_at_start and mute.mode() == "text":
+                await asyncio.to_thread(mute.post_text, settings, response)
             # A streamed body is audio only; a client that also shows the
             # text (Discord in a voice channel) gets it at its notify URL.
             url = settings.get("notify_urls", {}).get(data.attributes.get("source"))

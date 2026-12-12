@@ -24,11 +24,11 @@ class SettingsApiTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
 
     async def test_default_then_set_low(self):
-        self.assertEqual(await server.get_runtime_settings(),
-                         {"settings": {"voice_expressiveness": "default"},
-                          "options": {"voice_expressiveness": ["default", "low"]}})
+        reply = await server.get_runtime_settings()
+        self.assertEqual(reply["settings"]["voice_expressiveness"], "default")
+        self.assertEqual(reply["options"]["voice_expressiveness"], ["default", "low"])
         reply = await server.set_runtime_settings({"voice_expressiveness": "low"})
-        self.assertEqual(reply["settings"], {"voice_expressiveness": "low"})
+        self.assertEqual(reply["settings"]["voice_expressiveness"], "low")
         self.assertEqual(stability.fallback(), 0.85)
 
     async def test_bad_input_is_400_and_changes_nothing(self):
