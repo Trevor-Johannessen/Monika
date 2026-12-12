@@ -45,6 +45,7 @@ class StabilityCase(unittest.TestCase):
             mock.patch.dict(os.environ, {"MONIKA_CREDENTIALS_DIR": str(self.creds)}),
             mock.patch.object(router, "LOG_PATH", tmp / "routing.jsonl"),
             mock.patch.object(router, "_post", self.fake_post),
+            mock.patch.object(stability, "PREFS_PATH", tmp / "voice.json"),
         ]
         for p in self.patches:
             p.start()
@@ -261,6 +262,75 @@ class SpeechStreamTests(StabilityCase):
             self.assertEqual(speech.abort(), [])
             await speech._worker
         asyncio.run(run())
+
+
+class LowExpressivenessTests(StabilityCase):
+    """voice_expressiveness "low": the same choices, mapped into 0.8-0.9."""
+
+    def setUp(self):
+        super().setUp()
+        stability.set_expressiveness("low")
+
+    def test_the_setting_persists_and_defaults_to_default(self):
+        self.assertEqual(json.loads(stability.PREFS_PATH.read_text()),
+                         {"expressiveness": "low"})
+        stability._cached = None  # as after a restart
+        self.assertEqual(stability.expressiveness(), "low")
+        stability.PREFS_PATH.write_text("not json")
+        stability._cached = None
+        self.assertEqual(stability.expressiveness(), "default")
+        with self.assertRaises(ValueError):
+            stability.set_expressiveness("loud")
+
+    def test_every_level_maps_into_the_low_band(self):
+        for level, value in stability.LOW_LEVELS.items():
+            with self.subTest(level=level):
+                self.reply = answer(level)
+                self.assertEqual(self.choose(), value)
+        self.assertEqual(min(stability.LOW_LEVELS.values()), 0.8)
+        self.assertEqual(max(stability.LOW_LEVELS.values()), 0.9)
+
+    def test_failures_and_off_and_shadow_fall_back_to_0_85(self):
+        self.assertEqual(self.choose(voice_stability_mode="off"), 0.85)
+        self.reply = answer("very_expressive")
+        self.assertEqual(self.choose(voice_stability_mode="shadow"), 0.85)
+        self.reply = requests.HTTPError("500")
+        self.assertEqual(self.choose(), 0.85)
+
+    def test_speech_is_flat_in_every_mode(self):
+        self.reply = answer("very_expressive")
+        for mode, expected in (("on", 0.8), ("shadow", 0.85), ("off", 0.85)):
+            with self.subTest(mode=mode):
+                voice = RecordingVoice()
+                asyncio.run(SpeechStreamTests.speak(self, voice, ["Hi."],
+                                                    voice_stability_mode=mode))
+                self.assertEqual(voice.spoken, [("Hi.", None, expected)])
+
+    def test_default_again_restores_todays_behaviour(self):
+        stability.set_expressiveness("default")
+        self.assertIsNone(stability.fallback())
+        voice = RecordingVoice()
+        asyncio.run(SpeechStreamTests.speak(self, voice, ["Hi."], voice_stability_mode="off"))
+        self.assertEqual(voice.spoken, [("Hi.", None, None)])
+
+    def test_whole_clips_use_the_low_stability_only_when_low(self):
+        import voice_elevenlabs
+        v = voice_elevenlabs.Voice.__new__(voice_elevenlabs.Voice)
+        v.client, v.voice, v.model = mock.MagicMock(), "v", "eleven_v4"
+        v.instructions, v.directory, v.speed = "i", self.tmp.name, 1
+        v.client.text_to_speech.convert.return_value = [b"mp3"]
+        cwd = os.getcwd()
+        os.chdir(self.tmp.name)  # generate_voice writes a temp file in the cwd
+        try:
+            with mock.patch("os.fork", return_value=1):
+                v.generate_voice("Hi.")
+                stability.set_expressiveness("default")
+                v.generate_voice("Hi.")
+        finally:
+            os.chdir(cwd)
+        low, default = v.client.text_to_speech.convert.call_args_list
+        self.assertEqual(low.kwargs["voice_settings"].stability, 0.85)
+        self.assertNotIn("voice_settings", default.kwargs)
 
 
 class BackendTests(unittest.TestCase):

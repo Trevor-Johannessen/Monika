@@ -5,6 +5,7 @@ from elevenlabs import ElevenLabs
 from elevenlabs.types.voice_settings import VoiceSettings
 
 from credentials import read_key
+import stability
 
 # Eleven v4 has no style setting: lower stability means a wider emotional range.
 # SpeechStream may pick a stability per sentence (stability.py).
@@ -50,12 +51,19 @@ class Voice():
         filename = f"{directory}/{time}.mp3"
         filename_temp = f"./{time}.mp3"
 
-        # Generate speech via ElevenLabs API
+        # Generate speech via ElevenLabs API. The voice's own settings apply,
+        # unless voice expressiveness is set low.
+        kwargs = {}
+        low = stability.fallback()
+        if low is not None:
+            kwargs["voice_settings"] = VoiceSettings(
+                stability=low, similarity_boost=_SIMILARITY_BOOST)
         audio_iterator = self.client.text_to_speech.convert(
             text=text,
             voice_id=voice,
             model_id=model,
             output_format="mp3_44100_128",
+            **kwargs,
         )
 
         # Write the streamed audio chunks to a temp file

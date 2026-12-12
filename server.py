@@ -1,6 +1,6 @@
 from dotenv import load_dotenv
 from fastapi.responses import StreamingResponse
-from fastapi import FastAPI
+from fastapi import Body, FastAPI, HTTPException
 import os
 load_dotenv()
 
@@ -16,6 +16,7 @@ from controller import Controller
 from speech import SpeechStream
 import asyncio
 import chat
+import stability
 import timers
 import dashboard
 import json
@@ -51,6 +52,39 @@ async def status():
     speaking or replying, done (with the reply), plus background jobs and
     pending spoken timers."""
     return {**controller.status.snapshot(), "timers": timers.pending()}
+
+
+# Runtime settings the user can change (the home screen's Monika app). Each is
+# (read, write, allowed values); add new ones here.
+RUNTIME_SETTINGS = {
+    "voice_expressiveness": (stability.expressiveness, stability.set_expressiveness,
+                             stability.EXPRESSIVENESS),
+}
+
+
+@app.get("/settings")
+async def get_runtime_settings():
+    """Runtime settings and the values each may take."""
+    return {"settings": {k: read() for k, (read, _, _) in RUNTIME_SETTINGS.items()},
+            "options": {k: list(opts) for k, (_, _, opts) in RUNTIME_SETTINGS.items()}}
+
+
+@app.post("/settings")
+async def set_runtime_settings(body: dict = Body(...)):
+    """Partial update, e.g. {"voice_expressiveness": "low"}. All or nothing:
+    400 for an unknown setting or value. Applies from the next sentence."""
+    for key, value in body.items():
+        if key not in RUNTIME_SETTINGS:
+            raise HTTPException(status_code=400, detail=f"unknown setting {key!r}")
+        if value not in RUNTIME_SETTINGS[key][2]:
+            raise HTTPException(status_code=400, detail=f"{key} must be one of "
+                                f"{', '.join(RUNTIME_SETTINGS[key][2])}")
+    try:
+        for key, value in body.items():
+            RUNTIME_SETTINGS[key][1](value)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not save: {exc}")
+    return await get_runtime_settings()
 
 
 @app.post("/prompt")

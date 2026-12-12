@@ -169,6 +169,8 @@ class SpeechStream:
             value = None
             if choice is not None and stability.mode(self._settings) == "on":
                 value = await choice  # capped by its own timeout; never raises
+            if value is None:
+                value = stability.fallback()  # None unless expressiveness is low
             try:
                 await self._speak(text, previous, value)
             except Exception as exc:  # a failed sentence must not end the turn
