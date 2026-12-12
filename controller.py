@@ -13,6 +13,7 @@ from pathlib import Path
 import requests
 
 import conversations
+import led_jobs
 import router
 from claude_agent_sdk import (
     ClaudeAgentOptions,
@@ -104,6 +105,9 @@ class Controller:
     status = None
     # The effort the live client is set to, None when there is no client.
     _client_effort = None
+    # Background-job LED updates: serialised, and held so they are not collected.
+    _led_lock = None
+    _led_tasks: set = set()
 
     def __init__(self, settings, voice):
         self.settings = settings
@@ -112,6 +116,7 @@ class Controller:
         # Background workers in flight. Holding a reference keeps a task from
         # being garbage-collected before it reports back.
         self._background: set[asyncio.Task] = set()
+        self._led_tasks: set[asyncio.Task] = set()
         self.session_id: str | None = None
         self.last_update = datetime.now()
         # Which conversation the live session belongs to: None is the shared
@@ -379,6 +384,7 @@ class Controller:
                               conversation: str | None = None, coding: bool = False):
         result = ""
         job = self.status.job_started(description, prompt) if self.status else None
+        self._show_jobs_on_strip()
         try:
             model = await router.background_model(self.settings, prompt, coding)
             async for msg in query(prompt=prompt, options=build_background_options(self.settings, coding, model)):
@@ -400,6 +406,7 @@ class Controller:
         finally:
             if job:
                 self.status.job_finished(job)
+                self._show_jobs_on_strip()
         if self.settings.get("verbose"):
             print(f"Background task {description!r} finished: {result}")
         # A client that registered a notify URL for its source (Discord) gets
@@ -425,6 +432,31 @@ class Controller:
                 await self._announce(answer)
         except Exception as exc:
             print(f"Could not report background task {description!r}: {exc!r}")
+
+    def _show_jobs_on_strip(self):
+        """Fire and forget: one LED sweep per running background job.
+
+        Updates run one after another and each reads the job count when it
+        runs, so a burst of starts and finishes still ends on the right count.
+        A slow or missing led-server never touches the job or a turn.
+        """
+        url = self.settings.get("led_server")
+        if not url or not self.status:
+            return
+        if self._led_lock is None:
+            self._led_lock = asyncio.Lock()
+
+        async def update():
+            async with self._led_lock:
+                try:
+                    await asyncio.to_thread(led_jobs.show, url, len(self.status.jobs))
+                except Exception as exc:
+                    if self.settings.get("verbose"):
+                        print(f"Could not update the LED strip: {exc!r}")
+
+        task = asyncio.create_task(update())
+        self._led_tasks.add(task)
+        task.add_done_callback(self._led_tasks.discard)
 
     async def _announce(self, text: str):
         """Speak a reply nobody is waiting on an HTTP response for."""

@@ -1,6 +1,7 @@
 {
   "port": 3333,
   "speaker_server": "http://pi1:3335",
+  "led_server": "http://pi1:3337",
   "voice_name": "nova",
   "voice_directory": "./",
   "webhooks": [],
