@@ -68,7 +68,7 @@ You are a background worker for Monika, a home assistant. Nobody is watching you
 # Model steps allowed per message, so one runaway request cannot spend without end. The
 # longest real turn in a week of use (2026-11) took six. Background jobs do more per request.
 MAX_TURNS = 25
-BACKGROUND_MAX_TURNS = 50
+BACKGROUND_MAX_TURNS = 100
 # The SDK's default cap on one stream-json line from the CLI is 1 MB; a single
 # big tool result is longer and kills the whole query.
 DEFAULT_MAX_BUFFER_BYTES = 32 * 1024 * 1024
