@@ -118,4 +118,4 @@ deliberate refinement pass reviews it and folds whatever's still true into
 then clears the entry. Monika only ever appends to or removes a line from
 this section; she does not edit the sections above.
 
-(empty — nothing captured yet)
+- 2026-12-16: "The welcome back is too happy. In general Monika should be more demure."
