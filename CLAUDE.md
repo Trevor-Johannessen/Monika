@@ -22,7 +22,7 @@ make install
 make installer
 ```
 
-`make install` runs `sudo -n /usr/local/sbin/monika-deploy`, which waits up to 10 minutes for running turns and background tasks to finish before restarting. Run as svc-monika (Monika deploying herself), it hands itself off to a transient `monika-deploy.service` and returns at once, so the calling task can finish; the result is only in `sudo journalctl -u monika-deploy` (root only on deploy1). Tested end to end 2026-12-01. Changes to `monika-deploy` or the unit files only take effect through `make installer`. The sudo rule that lets tjohannessen and svc-monika run `monika-deploy` is in the central `/etc/sudoers`, managed by Salt (`infra/salt`, state `sudoers`).
+`make install` runs `sudo -n /usr/local/sbin/monika-deploy`, which waits up to 10 minutes for running turns and background tasks to finish before restarting. Run as svc-monika (Monika deploying herself), it hands itself off to a transient `monika-deploy.service` and returns at once, so the calling task can finish; the result is only in `sudo journalctl -u monika-deploy` (root only on deploy1). Tested end to end 2026-12-01. The deploy mirrors the repo: files in `/usr/local/bin/monika` that are no longer in the repo are deleted, apart from the excluded ones (dotfiles, `_*`, `venv/`, `claude`, ...). Run `make dryrun` on deploy1 as svc-monika to see what would change. Changes to `monika-deploy` or the unit files only take effect through `make installer`. The sudo rule that lets tjohannessen and svc-monika run `monika-deploy` is in the central `/etc/sudoers`, managed by Salt (`infra/salt`, state `sudoers`).
 
 The app is a uvicorn/FastAPI server (`server.py`). The production entrypoint is the `monika` shell script, managed by `monika.service` (systemd).
 
@@ -67,9 +67,7 @@ Do not confuse this log with the `claude` CLI's own session transcripts in `~/.c
 - `status.py` — In-memory live state for `GET /status` (read by `homescreen-server`): `idle` / `thinking` (with the current top-level `tool`) / `speaking` (spoken turn) or `replying` (text turn) / `done` (with the reply and `finished_ago_s`), what was `heard`, the `source`, and running background `jobs`: `id`, `started_at`, latest tool, the task `prompt`, the last 8 tool calls with a one-line summary (a Bash call's `description`, never the command or output) and the worker's latest text (`progress`), all truncated and with credential-looking strings redacted. The controller updates it from `_run_turn`, `_consume` and `_run_background`. Monika never sees the microphone, so there is no `listening` state.
 - `conversations.py` — The durable conversation log: `append()`, `read_all()`, `recent()`. Deliberately dumb — plain JSON lines that the `recall` skill greps.
 
-**Sub-agents (modules/):** *none are active.* The pattern was: each module owned one MCP server plus a "delegation tool" whose handler ran a nested `query()` with its own system prompt and `tools=[]`. Weather, Steam and calendar have all become skills, and `claudeCode.py` was replaced by the native `Task` tool. What survives in `modules/` is dormant:
-- `memoryAgent.py` — ChromaDB vector store for long-term memory (OpenAI embeddings, persisted at `/var/lib/monika/memory.d`). Tags stored in `/etc/monika/tags.json`. *(disabled)*
-- `scheduleTask.py` / `minecraft.py` — disabled but kept for parity.
+**Sub-agents:** *there are none.* Weather, Steam and calendar have all become skills, `claudeCode.py` was replaced by the native `Task` tool, and the dormant `modules/` (memory, scheduler, Minecraft) was deleted 2026-12-19; it is in git history.
 
 The `agents` MCP server is gone entirely; `control` (holding `clear_context`) is the only one left. Prefer a skill over a new sub-agent unless something genuinely needs a nested agent loop — a skill costs no extra model round-trip and keeps credentials out of the model's context.
 
@@ -99,7 +97,7 @@ The `agents` MCP server is gone entirely; `control` (holding `clear_context`) is
 
 ## Adding a new sub-agent
 
-1. Create a module in `modules/` that:
+1. Create a module that:
    - Defines tools with `@tool("name", "description", {"arg": type})` from `claude_agent_sdk`. Use a full JSON Schema dict in place of the type-dict when you need enums or nested objects.
    - Wraps the tools in an MCP server via `create_sdk_mcp_server(name=..., tools=[...])`.
    - Exports a `build_<name>_agent(model: str)` factory that returns a `@tool`-decorated delegation function. The handler runs `query()` internally with the sub-agent's `system_prompt`, that MCP server, `allowed_tools=["mcp__<server>__<tool>", ...]`, and `tools=[]` to strip built-ins.

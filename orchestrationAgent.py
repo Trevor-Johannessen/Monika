@@ -131,7 +131,7 @@ def build_orchestrator_options(settings, on_clear, voice, is_spoken, get_speech,
 
     @tool("say", "Speak one short sentence aloud to the user now, from inside a long run of tool calls where you cannot write ordinary text. This is a tool, not a skill. Ordinary text you write is already spoken as you write it -- do not use this for that.", {"text": str})
     async def say(args):
-        # Text-mode callers (the monika CLI, the dashboard, scheduleTask) must not
+        # Text-mode callers (the monika CLI, the dashboard) must not
         # blast audio into the room, so the turn has to have asked for audio.
         if not is_spoken():
             return {"content": [{"type": "text", "text": "This turn is not spoken; nothing was said."}]}

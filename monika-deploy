@@ -95,11 +95,14 @@ trap 'exit 1' HUP INT TERM
 systemctl stop $UNITS || true
 
 # The exclude list matches `make dryrun`. --no-links: no symlinks from the repo.
-as_service rsync -rtpv --no-links \
-    --exclude='.*' --exclude='_*' --exclude='venv/' --exclude='*.service' \
-    --exclude=Makefile --exclude=voice-history --exclude=debug.py \
-    --exclude=claude --exclude=./ \
-    --exclude=monika-deploy --exclude='*.sudoers' \
+# --delete removes what has left the repo. Excluded files stay, except inside a
+# directory that is itself being deleted (the p in "-p"), so a leftover
+# __pycache__ does not keep it alive.
+as_service rsync -rtpv --no-links --delete \
+    --filter='-p .*' --filter='-p _*' --filter='-p venv/' --filter='-p *.service' \
+    --filter='-p Makefile' --filter='-p voice-history' \
+    --filter='-p claude' --filter='-p ./' \
+    --filter='-p monika-deploy' --filter='-p *.sudoers' \
     "$SRC/" "$DEST/"
 # The claude CLI is copied next to the service on local disk: the SDK's bundled
 # copy lives on the fs1 NFS mount and costs ~2.5 s to spawn when it is cold.

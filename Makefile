@@ -1,5 +1,6 @@
-EXCLUDE := .* _* venv/ *.service Makefile voice-history debug.py claude ./
-EXCLUDE_FLAGS := $(foreach pattern,$(EXCLUDE),--exclude='$(pattern)')
+EXCLUDE := .* _* venv/ *.service Makefile voice-history claude ./
+# p: an excluded file does not keep a deleted directory alive.
+EXCLUDE_FLAGS := $(foreach pattern,$(EXCLUDE),--filter='-p $(pattern)')
 SERVICES := monika monika-https
 HTTPS_PORT := 3334
 DEBUG_PORT := 3337
@@ -13,7 +14,7 @@ DEPLOY := /usr/local/sbin/monika-deploy
 
 # monika-deploy carries the same exclude list.
 dryrun:
-	rsync -avn ${EXCLUDE_FLAGS} --exclude=monika-deploy --exclude='*.sudoers' ./ \ /usr/local/bin/monika/
+	rsync -avn --delete ${EXCLUDE_FLAGS} --exclude=monika-deploy --exclude='*.sudoers' ./ /usr/local/bin/monika/
 
 # Deploy the code on deploy1. Runs as tjohannessen or svc-monika: both may run
 # the installer through sudo without a password (rule in the central /etc/sudoers, managed by Salt in infra/salt).
@@ -34,13 +35,10 @@ installer:
 	firewall-cmd --permanent --add-port=3333/tcp
 	firewall-cmd --permanent --add-port=$(HTTPS_PORT)/tcp
 	firewall-cmd --reload
-	mkdir -p /var/lib/monika/memory.d
-	chown $(SERVICE_USER) -R /var/lib/monika/memory.d
 	mkdir -p /etc/monika
 	#mkdir -p /etc/monika/files/html
 	#mkdir -p /etc/monika/files/notes
 	chmod -R o+rw /etc/monika
-	if [ ! -e /etc/monika/tags.json ]; then echo "[]" > /etc/monika/tags.json; fi
 	# monika-deploy writes here as the service user, so it must own all of it.
 	mkdir -p /usr/local/bin/monika
 	chown $(SERVICE_USER) -R /usr/local/bin/monika
