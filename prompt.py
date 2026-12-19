@@ -11,6 +11,8 @@ class Prompt(BaseModel):
     speak: bool = False
     # The user spoke over the reply in flight: stop it, and answer this instead.
     interrupt: bool = False
+    # Speak this reply (pcm only) as if voice_expressiveness were "low".
+    low_emotion: bool = False
     # Uploaded files as {name, media_type, data(base64)}; see attachments.py.
     attachments: list[dict] = []
     # A conversation of its own ("discord:<thread id>"), kept across visits

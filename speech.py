@@ -83,8 +83,11 @@ class SpeechStream:
     `_out` as they arrive from the TTS; the HTTP response body iterates them.
     """
 
-    def __init__(self, voice, directory=None, verbose=False, settings=None, silenced=None):
+    def __init__(self, voice, directory=None, verbose=False, settings=None, silenced=None,
+                 low_emotion=False):
         self._voice = voice
+        # Use the low stability levels whatever the runtime setting says.
+        self._low_emotion = low_emotion
         # Callable: True while sentences must not be spoken (mute.py).
         self._silenced = silenced
         self._directory = directory
@@ -115,7 +118,8 @@ class SpeechStream:
             if stability.mode(self._settings) != "off":
                 # Started now, so it runs while earlier sentences are spoken.
                 choice = asyncio.get_running_loop().create_task(
-                    stability.choose(self._settings, text, self._last_said))
+                    stability.choose(self._settings, text, self._last_said,
+                                     low=self._low_emotion))
                 self._choices.append(choice)
             self._last_said = text
             self._in.put_nowait((text, choice))
@@ -174,7 +178,7 @@ class SpeechStream:
             if choice is not None and stability.mode(self._settings) == "on":
                 value = await choice  # capped by its own timeout; never raises
             if value is None:
-                value = stability.fallback()  # None unless expressiveness is low
+                value = stability.fallback(self._low_emotion)  # None unless low
             try:
                 await self._speak(text, previous, value)
             except Exception as exc:  # a failed sentence must not end the turn

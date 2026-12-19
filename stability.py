@@ -14,7 +14,8 @@ Voice expressiveness is a runtime setting (GET/POST /settings, kept in
 ~/.monika/voice.json): "default" is the behaviour above, untouched; "low" maps
 the same choices into LOW_LEVELS (0.8 to 0.9) and falls back to LOW_DEFAULT
 (0.85), so every sentence is flatter, including in shadow/off mode and in
-whole-clip speech (generate_voice).
+whole-clip speech (generate_voice). low=True (a /prompt with low_emotion) does
+the same for one streamed reply, whatever the setting.
 """
 
 import json
@@ -79,13 +80,13 @@ def set_expressiveness(value: str) -> None:
     _cached = (PREFS_PATH, value)
 
 
-def fallback():
+def fallback(low=False):
     """The stability to use when none was chosen: None (the voice's own) by default."""
-    return LOW_DEFAULT if expressiveness() == "low" else None
+    return LOW_DEFAULT if low or expressiveness() == "low" else None
 
 
-def _table():
-    return (LOW_LEVELS, LOW_DEFAULT) if expressiveness() == "low" else (LEVELS, DEFAULT)
+def _table(low=False):
+    return (LOW_LEVELS, LOW_DEFAULT) if low or expressiveness() == "low" else (LEVELS, DEFAULT)
 
 
 def mode(settings) -> str:
@@ -111,10 +112,10 @@ def _body(text, previous):
     }
 
 
-async def choose(settings, text, previous=None) -> float:
+async def choose(settings, text, previous=None, low=False) -> float:
     """The stability to speak `text` with. Never raises; logs the decision."""
     current = mode(settings)
-    levels, default = _table()
+    levels, default = _table(low)
     if current == "off":
         return default
     timeout = settings.get("voice_stability_timeout_ms", 800) / 1000

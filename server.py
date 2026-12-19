@@ -149,6 +149,7 @@ async def stream_prompt(data: Prompt):
         verbose=settings.get("verbose", False),
         settings=settings,
         silenced=lambda: muted_at_start and mute.mode() != "off",
+        low_emotion=data.low_emotion,
     )
 
     async def run_turn():

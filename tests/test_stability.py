@@ -252,6 +252,21 @@ class SpeechStreamTests(StabilityCase):
         self.assertEqual(voice.spoken, [("Hello.", None, None), ("Again.", None, None)])
         self.assertEqual(self.calls, [])
 
+    def test_low_emotion_overrides_the_default_setting(self):
+        self.assertEqual(stability.expressiveness(), "default")
+        self.reply = answer("very_expressive")
+        for mode, expected in (("on", 0.8), ("shadow", 0.85), ("off", 0.85)):
+            with self.subTest(mode=mode):
+                voice = RecordingVoice()
+
+                async def run():
+                    speech = SpeechStream(voice, low_emotion=True,
+                                          settings={**SETTINGS, "voice_stability_mode": mode})
+                    speech.say("Good morning.")
+                    await speech.close()
+                asyncio.run(run())
+                self.assertEqual(voice.spoken, [("Good morning.", None, expected)])
+
     def test_abort_with_questions_in_flight(self):
         self.delay = 0.1
 
